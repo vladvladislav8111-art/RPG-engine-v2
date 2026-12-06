@@ -48,6 +48,10 @@ function setOf(v:unknown,label:string):Set<string>{if(!strArray(v))throw Error(l
 function as<T>(v:Record<string,unknown>):T{return v as T;}
 function execute(job:WorldV3Job):SimOutcome<unknown>{
  const p=job.payload;
+ if(p.artemisV1!==undefined){
+  if((job.operation!=='combat'&&job.operation!=='world_review')||Object.keys(p).length!==1)return deny('ARTEMIS_BAD_ENVELOPE','Use combat or world_review with artemisV1 only');
+  return pass(artemisCalculateV1(p.artemisV1));
+ }
  switch(job.operation){
  case 'turn': return proposeWorldTurn({...as<Parameters<typeof proposeWorldTurn>[0]>(p),evidence:as<Evidence[]>(p.evidence as Record<string,unknown>)});
  case 'npc_presence':return evaluateNpcPresence(as<Parameters<typeof evaluateNpcPresence>[0]>(p));
@@ -177,4 +181,189 @@ export function dispatchWorldV3Batch(request:WorldV3BatchRequest,actualSaveId:st
   results.push({id:job.id,operation:job.operation,result});
  }
  return {schema:'RPG_WORLD_V3_CALCULATIONS_V1',expectedSaveId:actualSaveId,sourceAttested:false,committed:false,requiresSemanticCommit:true,catalogStatus:'DESIGN_CANDIDATE',catalog:{achievements:ACHIEVEMENT_CATALOG_COUNTS.achievements,titles:ACHIEVEMENT_CATALOG_COUNTS.titles},results};
+}
+
+
+/** Isolated SLF game calculator. No storage, network, automatic state mutation or real-world weapon modeling. */
+export function artemisCalculateV1(input: any) {
+  const need=(ok: boolean,label: string): void=>{if(!ok)throw Error("ARTEMIS_"+label);};
+  const obj=(v: any,label: string): any=>{need(v!==null&&typeof v==="object"&&!Array.isArray(v),label);return v;};
+  const num=(v: any,lo: number,hi: number,label: string): number=>{need(typeof v==="number"&&Number.isFinite(v)&&v>=lo&&v<=hi,label);return v;};
+  const integer=(v: any,lo: number,hi: number,label: string): number=>{num(v,lo,hi,label);need(Number.isSafeInteger(v),label);return v;};
+  const bool=(v: any,label: string): boolean=>{need(typeof v==="boolean",label);return v;};
+  const key=(v: any,label: string): string=>{need(typeof v==="string"&&/^[A-Za-z0-9._:-]{1,120}$/.test(v),label);return v;};
+  const array=(v: any,max: number,label: string): any[]=>{need(Array.isArray(v)&&v.length<=max,label);return v;};
+  const p=obj(input,"INPUT");
+  need(p.ruleset==="SLF-ARTEMIS-R0220","RULESET_MISMATCH");
+  const stateRef=key(p.stateRef,"STATE_REF");
+  const base={schema:"ARTEMIS_CALCULATOR_V1",ruleset:p.ruleset,stateRef,readOnly:true,committed:false,sourceAttested:false};
+  const next=(seed: number)=>(Math.imul(seed,1664525)+1013904223)>>>0;
+  if(p.kind==="rng"){
+    let seed=integer(p.seed,0,4294967295,"SEED");
+    const count=integer(p.count,1,128,"COUNT"),values=[];
+    for(let i=0;i<count;i++){seed=next(seed);values.push(1+Math.floor(seed/4294967296*100));}
+    return {...base,kind:p.kind,values,nextSeed:seed};
+  }
+  if(p.kind==="inventory"||p.kind==="craft"){
+    const owned=obj(p.owned,"OWNED"),after=Object.create(null),deltas=Object.create(null);
+    for(const [id,q] of Object.entries(owned)){key(id,"ITEM_ID");after[id]=integer(q,0,10000000,"QUANTITY");}
+    let money=integer(p.money,0,1000000000,"MONEY");
+    const beforeMoney=money;
+    let durationSeconds=0;
+    const apply=(id: string,change: number)=>{key(id,"ITEM_ID");integer(change,-10000000,10000000,"DELTA");const value=(after[id]??0)+change;need(value>=0&&value<=10000000,"STOCK_"+id);after[id]=value;deltas[id]=(deltas[id]??0)+change;};
+    if(p.kind==="inventory"){
+      const changes=array(p.changes,64,"CHANGES");
+      need(changes.length>0,"EMPTY_CHANGES");key(p.authorizationRef,"AUTHORIZATION_REF");
+      for(const row of changes){obj(row,"CHANGE");apply(row.id,row.delta);}
+      money+=integer(p.moneyDelta,-1000000000,1000000000,"MONEY_DELTA");need(money>=0&&money<=1000000000,"FUNDS");
+    }else{
+      const recipe=obj(p.recipe,"RECIPE");
+      need(recipe.status==="confirmed"&&p.authorized===true,"RECIPE_OR_AUTHORIZATION_UNCONFIRMED");
+      key(recipe.id,"RECIPE_ID");key(recipe.sourceRef,"RECIPE_SOURCE");
+      const batches=integer(p.batches,1,100,"BATCHES");
+      const inputs=array(recipe.inputs,32,"INPUTS"),outputs=array(recipe.outputs,32,"OUTPUTS");
+      need(inputs.length>0&&outputs.length>0,"EMPTY_RECIPE");
+      for(const row of inputs){obj(row,"MATERIAL");apply(row.id,-integer(row.quantity,1,100000,"MATERIAL_QUANTITY")*batches);}
+      money-=integer(recipe.cost,0,10000000,"COST")*batches;need(money>=0,"FUNDS");
+      for(const row of outputs){obj(row,"OUTPUT");apply(row.id,integer(row.quantity,1,100000,"OUTPUT_QUANTITY")*batches);}
+      durationSeconds=num(recipe.durationSeconds,0,86400,"RECIPE_TIME")*batches;
+    }
+    return {...base,kind:p.kind,after,deltas,money,moneyDelta:money-beforeMoney,durationSeconds};
+  }
+  if(p.kind==="progress"){
+    let level=integer(p.level,1,1000,"LEVEL"),xp=integer(p.xp,0,100000000,"XP");
+    const cap=integer(p.levelCap,level,1000,"LEVEL_CAP"),start=level,refs=new Set();
+    for(const ref of array(p.alreadyCredited,128,"CREDITED"))refs.add(key(ref,"REWARD_REF"));
+    let earned=0,kills=0,money=0;
+    const loot=Object.create(null),accepted=[];
+    for(const e of array(p.receipts,128,"RECEIPTS")){
+      obj(e,"RECEIPT");const ref=key(e.ref,"RECEIPT_REF");
+      need(!refs.has(ref),"DUPLICATE_RECEIPT");refs.add(ref);
+      need(e.confirmed===true,"UNCONFIRMED_RECEIPT");
+      if(e.training===true){need(e.xp===0&&e.money===0&&Array.isArray(e.loot)&&e.loot.length===0,"TRAINING_REWARD");continue;}
+      bool(e.victory,"VICTORY");bool(e.training,"TRAINING");
+      const ex=integer(e.xp,0,10000000,"REWARD_XP"),cash=integer(e.money,0,100000000,"REWARD_MONEY"),items=array(e.loot,32,"LOOT");
+      if(!e.victory)need(ex===0&&cash===0&&items.length===0,"UNRESOLVED_REWARD");
+      earned+=ex;money+=cash;if(e.victory)kills++;
+      for(const it of items){obj(it,"LOOT_ENTRY");const id=key(it.id,"LOOT_ID");loot[id]=(loot[id]??0)+integer(it.quantity,1,100000,"LOOT_QUANTITY");}
+      accepted.push(ref);
+    }
+    xp+=earned;let vit=0;
+    while(level<cap&&xp>=2*(level+4)**2){xp-=2*(level+4)**2;level++;if(level%5===0)vit++;}
+    const gained=level-start;
+    return {...base,kind:p.kind,kills,earned,xp,level,nextXP:level<cap?2*(level+4)**2:null,atCap:level===cap,money,loot,accepted,growth:{hp:2*gained,mp:gained,stm:2*gained,luc:2*gained,vit,free:5*gained}};
+  }
+  need(p.kind==="shot","KIND");
+  const st=obj(p.state,"STATE"),n=integer(p.charge,-1,10,"CHARGE");
+  const str=integer(st.str,75,10000,"STR"),dex=integer(st.dex,75,10000,"DEX"),tec=integer(st.tec,75,10000,"TEC");
+  need(dex===90,"DEX_FORMULA_UNVERIFIED");
+  const luc=integer(st.luc,0,100000,"LUC"),maxSTM=integer(st.maxSTM,1,100000,"MAX_STM"),maxMP=integer(st.maxMP,0,100000,"MAX_MP");
+  const stm=integer(st.stm,0,maxSTM,"STM"),mp=integer(st.mp,0,maxMP,"MP"),dur=num(st.dur,0,160,"DUR");
+  let seed=integer(st.seed,0,4294967295,"SEED");
+  const swamp=bool(st.swamp,"SWAMP"),ringReady=bool(st.ringReady,"RING_READY"),ringEquipped=bool(st.ringEquipped,"RING_EQUIPPED"),discountRing=bool(st.discountRing,"DISCOUNT_RING");
+  const ammoTable=new Map([["A-R002",{atk:3,flat:0,r:1,cap:3}],["A-R006",{atk:5,flat:2,r:1,cap:5}],["A-R007",{atk:7,flat:6,r:.85,cap:8}],["A-FP01",{atk:4,flat:2,r:1,cap:5}],["A-TE001",{atk:12,flat:8,r:1,cap:10}]]);
+  const ammo=ammoTable.get(p.ammoId);need(!!ammo,"AMMO_UNREGISTERED");if(!ammo)throw Error("ARTEMIS_AMMO_UNREGISTERED");
+  const ammoCount=integer(st.ammoCount,1,100000,"AMMO_COUNT");
+  const skill=p.skill;need(["none","SR001","SR002","SR003"].includes(skill),"SKILL");
+  if(skill!=="none"){need(n>=0&&p.skillReady===true,"SKILL_UNAVAILABLE");}
+  if(skill==="SR002")need(p.sr002Eligible===true,"SR002_GATE");
+  const stationary=bool(p.stationary,"STATIONARY");need(stationary||n<6,"ANCHOR");
+  const extraSTM=integer(p.extraSTM,0,Math.ceil(.15*maxSTM),"EXTRA_STM"),extraMP=integer(p.extraMP,0,Math.ceil(.1*maxMP),"EXTRA_MP");
+  const observation=num(p.observationSeconds,0,300,"OBSERVATION"),hold=num(p.holdSeconds,0,300,"HOLD");
+  const aimId=key(p.aimId,"AIM_ID"),path=array(p.path,48,"PATH"),nearby=array(p.nearby,64,"NEARBY");
+  need(path.length>=2&&p.areaComplete===true&&p.pathComplete===true,"INCOMPLETE_GEOMETRY");
+  const pathIds=new Set(),hps=new Map(),initialHp=new Map(),kills=new Set(),receipts=[],areaReceipts=[];
+  let last=-1,aim: any=null;
+  for(const entry of path){
+    obj(entry,"PATH_ENTRY");const id=key(entry.id,"CONTACT_ID");need(!pathIds.has(id),"DUPLICATE_CONTACT");pathIds.add(id);key(entry.sourceRef,"CONTACT_SOURCE");
+    const d=num(entry.distance,0,100000,"DISTANCE");need(d>last,"UNORDERED_PATH");last=d;
+    if(entry.kind==="target"){
+      const mh=integer(entry.maxHP,1,100000000,"MAX_HP"),hp=integer(entry.hp,1,mh,"TARGET_HP");hps.set(id,hp);initialHp.set(id,hp);
+      bool(entry.real,"REAL_TARGET");bool(entry.unaware,"UNAWARE");bool(entry.through,"THROUGH");bool(entry.damageAllowed,"DAMAGE_ALLOWED");
+      integer(entry.priorShots,0,100000,"PRIOR_SHOTS");integer(entry.priorDirect,0,100000,"PRIOR_DIRECT");
+      num(entry.magicDef,0,1000000,"MAGIC_DEF");num(entry.resist,0,1,"RESIST");bool(entry.holySusceptible,"HOLY");
+      const zones=array(entry.zones,8,"ZONES");need(zones.length>0,"EMPTY_ZONES");
+      for(const z of zones){obj(z,"ZONE");key(z.id,"ZONE_ID");num(z.D,0,10000,"DIFFICULTY");num(z.def,0,1000000,"DEF");num(z.K,1,100,"CRIT_K");bool(z.critical,"CRITICAL");bool(z.exact,"EXACT");bool(z.adjacent,"ADJACENT");need(!z.exact||z.critical,"EXACT_NOT_CRIT");}
+      if(id===aimId)aim=entry;
+    }else if(entry.kind==="barrier")num(entry.resistance,0,1000000,"GAME_BARRIER_RESISTANCE");
+    else need(entry.kind==="boundary"||entry.kind==="clear","CONTACT_KIND");
+  }
+  need(aim!==null,"AIM_NOT_IN_PATH");if(!aim)throw Error("ARTEMIS_AIM_NOT_IN_PATH");
+  need(["boundary","clear"].includes(path[path.length-1].kind)&&path.slice(0,-1).every(e=>e.kind!=="boundary"&&e.kind!=="clear"),"NO_TERMINAL");
+  need(aim.damageAllowed,"AIM_PROTECTED");
+  const areaIds=new Set();
+  for(const e of nearby){
+    obj(e,"AREA_TARGET");const id=key(e.id,"AREA_ID");need(!areaIds.has(id),"DUPLICATE_AREA");areaIds.add(id);key(e.sourceRef,"AREA_SOURCE");
+    const mh=integer(e.maxHP,1,100000000,"AREA_MAX_HP"),hp=integer(e.hp,1,mh,"AREA_HP");
+    if(initialHp.has(id))need(initialHp.get(id)===hp,"INCONSISTENT_HP");
+    else{initialHp.set(id,hp);hps.set(id,hp);}
+    num(e.distanceFromImpact,0,100000,"AREA_DISTANCE");num(e.magicDef,0,1000000,"AREA_DEF");num(e.resist,0,1,"AREA_RESIST");bool(e.damageAllowed,"AREA_ALLOWED");bool(e.real,"AREA_REAL");
+  }
+  const eligible=n>=0&&aim.unaware&&aim.priorDirect===0;
+  need((extraSTM===0&&extraMP===0)||eligible,"FIRST_WORD_GATE");
+  const attackBase=n<0?20:46+Math.round(([46,55,64,73,79,85,91,97,103,109,115][n]-46)*tec/75);
+  const baseATK=attackBase+ammo.atk,range=(n<0?40:150*(1+.05*n))*ammo.r+(skill==="SR003"?50:0),speed=n<0?70:100*(1+.08*n);
+  need(aim.distance<=1.25*range,"OUTSIDE_GEOMETRIC_LIMIT");
+  let draw=(n<0?.5:.7+.75*Math.min(n,3)+Math.max(0,n-3))*75/str;
+  if(skill==="SR002")draw=Math.min(draw,Math.max(.6,.7*draw));
+  if(aim.distance>range)draw+=1;
+  const spentSTM=1+Math.max(0,n)+(skill==="SR001"?2:skill==="SR002"||skill==="SR003"?1:0)+extraSTM+Math.floor(hold/2);
+  const reinforce=Math.max(0,n-ammo.cap),spentMP=reinforce+extraMP+(skill==="SR003"?(discountRing?1:2):0);
+  need(stm>=spentSTM&&mp>=spentMP&&dur>0,"RESOURCES");
+  const invert=n<0?0:[0,.1,.2,.3,.4,.5,.6,.7,.8,.85,.9][n],defFactor=(1-invert)*(skill==="SR001"?.2:1),flat=ammo.flat+(skill==="SR001"?8:0);
+  const firstWord=eligible?1.5+.05*extraSTM+.1*extraMP:1;
+  const cold=stationary&&aim.distance>=120&&observation>=5?1+.1*Math.min(5,Math.floor(observation-5)):1;
+  const loss=[1,.75,.5,.4][Math.min(3,aim.priorShots)];
+  let force=baseATK,budget=n>=4?10*(n-3):0,wave: {originId:string;power:number;radius:number;audibleRadius:number}|null=null,stop="clear",travelDistance=0,critical=false,ringRestore=0;
+  const realById=new Map();
+  for(const e of path)if(e.kind==="target")realById.set(e.id,e.real);
+  for(const e of nearby){if(realById.has(e.id))need(realById.get(e.id)===e.real,"INCONSISTENT_TARGET_TYPE");realById.set(e.id,e.real);}
+  const damage=(id: string,amount: number)=>{const hp=hps.get(id);need(typeof hp==="number","UNKNOWN_HP");const effective=Math.min(hp,amount);hps.set(id,hp-effective);if(hp>0&&hp-effective===0)kills.add(id);return effective;};
+  for(const e of path){
+    if(e.distance>1.25*range){stop="range_limit";travelDistance=1.25*range;break;}
+    travelDistance=e.distance;
+    if(e.kind==="boundary"||e.kind==="clear"){stop=e.kind;break;}
+    if(e.kind==="barrier"){
+      const passed=budget>=e.resistance&&force>e.resistance;
+      if(passed){budget-=e.resistance;force-=e.resistance;}
+      receipts.push({id:e.id,kind:"barrier",passed,remainingForce:force,remainingBudget:budget});
+      if(!passed){stop="barrier";break;}continue;
+    }
+    if(!e.damageAllowed||hps.get(e.id)===0){receipts.push({id:e.id,kind:"target",skipped:true});if(!e.damageAllowed){stop="protected";break;}continue;}
+    const C=n<0||!stationary?149:e.distance>60&&e.distance<=range?179:159;
+    const zones: any[]=e.zones,probabilities=zones.map((z)=>Math.max(0,Math.min(100,50+2*(94-z.D)+C)));
+    for(let j=1;j<probabilities.length;j++)need(probabilities[j]>=probabilities[j-1],"ZONE_ORDER");
+    let roll: number|null=null;
+    if(probabilities[0]===100)roll=1;
+    else if(probabilities[probabilities.length-1]>0){seed=next(seed);roll=1+Math.floor(seed/4294967296*100);}
+    let index=roll===null?-1:probabilities.findIndex(v=>(roll as number)<=v);
+    if(index<0){receipts.push({id:e.id,kind:"target",hit:false,roll,probabilities});continue;}
+    const z=zones[index],edge=index>0&&z.adjacent&&!z.critical&&zones[index-1].critical&&(roll as number)<=Math.min(probabilities[index],probabilities[index-1]+Math.min(20,Math.floor(luc/10)));
+    const isCrit=z.critical||edge,exact=z.exact&&!edge,def=Math.max(0,Math.floor(z.def*defFactor+1e-10)-flat);
+    const primary=e.id===aimId;
+    const K=(edge?1.5:z.K)*(isCrit&&primary?firstWord:1)*(isCrit?1+.1*Math.floor(Math.max(0,e.distance-100)/10):1)*(isCrit&&primary?cold:1);
+    const D=Math.floor(Math.max(1,force-def)*K*(primary?loss:1)*(p.ammoId==="A-FP01"&&e.holySusceptible?1.25:1));
+    const before=hps.get(e.id),effective=damage(e.id,D);
+    critical=critical||isCrit;
+    if(primary&&isCrit&&n>=1&&e.real&&before>0&&hps.get(e.id)===0&&ringEquipped&&ringReady)ringRestore=Math.min(3,Math.max(0,Math.floor((D-before)/200)),maxMP-(mp-spentMP));
+    receipts.push({id:e.id,kind:"target",hit:true,zone:z.id,roll:probabilities[0]===100?null:roll,probabilities,critical:isCrit,exact,edge,def,K,direct:D,effective,hpAfter:hps.get(e.id)});
+    if(!wave&&exact&&isCrit&&n>=3){
+      const W=Math.floor(.2*D),R=.2*Math.sqrt(D);wave={originId:e.id,power:W,radius:R,audibleRadius:4*R};
+      const targets=[{...e,distanceFromImpact:0},...nearby.filter(x=>x.id!==e.id)];
+      for(const a of targets){
+        const r=a.distanceFromImpact,hp=hps.get(a.id);
+        if(r>R||hp===0||!a.damageAllowed)continue;
+        const raw=Math.floor(W*Math.max(0,1-r/R)),amount=Math.max(0,Math.floor(raw-a.magicDef)),effectiveAoE=damage(a.id,amount);
+        const control=hps.get(a.id)>0?(r<=.35*R?{type:"stun",seconds:Math.min(4,1.5*D/e.maxHP)*(1-a.resist)}:r<=.65*R?{type:"stagger",seconds:Math.min(3,D/e.maxHP)*(1-a.resist)}:null):null;
+        areaReceipts.push({id:a.id,raw,damage:amount,effective:effectiveAoE,hpAfter:hps.get(a.id),control});
+      }
+    }
+    if(e.through){force=Math.floor(force*.5);if(force<=0){stop="spent";break;}}
+    else{stop="target";break;}
+  }
+  const wearBase=n<=2?.1:n===3?.2:n<=7?.3:.5,wear=wearBase*(swamp||critical?.5:1);
+  need(dur>=wear,"DURABILITY");
+  const flight=travelDistance/speed,elapsed=Math.max(draw,observation)+hold+flight;
+  const cooldown=skill==="SR001"?8:skill==="SR002"?6:skill==="SR003"?10:0;
+  return {...base,kind:p.kind,charge:n,baseATK,range,speed,drawSeconds:draw,elapsedSeconds:elapsed,flightSeconds:flight,firstWord,cold,loss,penetration:1-defFactor,flat,spentSTM,spentMP,reinforce,wear,releaseSilent:true,flightSilent:true,stop,remainingForce:force,remainingBudget:budget,contacts:receipts,wave,area:areaReceipts,kills:[...kills].filter(id=>realById.get(id)===true),trainingDestroyed:[...kills].filter(id=>realById.get(id)===false),nextSeed:seed,after:{stm:stm-spentSTM,mp:mp-spentMP+ringRestore,dur:Math.round((dur-wear)*100)/100,ammoCount:ammoCount-1,ringRestore,ringCooldown:ringRestore>0?60:null,swampSeconds:critical?20:null,skillCooldown:Math.max(0,cooldown-flight),hp:Object.fromEntries(hps)},limitations:["caller_supplied_game_geometry","no_automatic_world_generation","no_automatic_rewards_or_commit","nearby_distances_must_be_for_first_exact_critical"]};
 }
