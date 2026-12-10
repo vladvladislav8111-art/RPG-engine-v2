@@ -2,6 +2,7 @@
  * No inferred NPC feelings; manual edits are user-provided state, not canonical proof.
  */
 import type {LabPack,LabJob} from "./engine.ts";
+import {validateLabMythicState,type LabMythicState} from "./mythic_network.ts";
 import {validateLabAmbientRumor,type LabAmbientRumor} from "./ambient_rumors.ts";
 import {validateLabNpcAdaptation,type LabNpcAdaptationState} from "./npc_adaptation.ts";
 import {validateLinosState,type LinosState} from "./linos.ts";
@@ -51,6 +52,7 @@ export type LabSession={
  discovered:string[];npcs:Record<string,LabNpcState>;worldProjects?:Record<string,LabWorldProject>;worldEvidence?:Record<string,LabWorldEvidence>;
  playerFog?:LabPlayerFog;storyState?:LabStoryState;
  ambientRumors?:Record<string,LabAmbientRumor>;
+ mythicNarrative?:LabMythicState;
  events:{sourceRef:string;summary:string;time:string;knownBy:string[];locationId?:string;kind?:string;gmPostRef?:string}[];
   /** Count of DISTINCT narrated posts, independent of event/attack count. */
   gmPostCadence?:{count:number;lastPostRef:string;recentPostRefs:string[]};
@@ -229,6 +231,7 @@ export function validateLabSession(s:LabSession,pack:LabPack):LabSession{
     new Set(c.recentPostRefs).size!==c.recentPostRefs.length)
    throw Error("LAB_GM_POST_CADENCE_INVALID");
  }
+ if(s.mythicNarrative!==undefined)validateLabMythicState(s.mythicNarrative,pack,s.gmPostCadence?.count??0);
  if(s.archivedEventCount!==undefined&&(!Number.isSafeInteger(s.archivedEventCount)||s.archivedEventCount<0||s.archivedEventCount>10000000))throw Error("LAB_SESSION_ARCHIVE_COUNT_INVALID");
  if(!Array.isArray(s.events)||s.events.length>256)throw Error("LAB_SESSION_EVENTS_INVALID");
  for(const ev of s.events){

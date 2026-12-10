@@ -6,6 +6,7 @@
  * contingent on first-hand observation/meeting.
  */
 import type {LabPack,LabNpc} from "./engine.ts";
+import {previewLabMythicNetwork} from "./mythic_network.ts";
 import type {LabSession,LabNpcState,LabMemory} from "./session.ts";
 import {dueLabWorldProjects} from "./living_world.ts";
 import {readLabAmbientRumors} from "./ambient_rumors.ts";
@@ -277,6 +278,7 @@ export function previewLabLivingWorldCycle(pack:LabPack,
   sessionId:session.sessionId,fromMinute:req.fromMinute,toMinute:req.toMinute,
   focusEventRef:req.focusEventRef??null,
   significance,decisions,work,contacts,rumors,
+  mythicNetwork:previewLabMythicNetwork(pack,session,req.npcIds,req.toMinute),
   localAmbientRumors:[...new Set([
    session.player.locationId,
    ...req.npcIds.map(id=>session.npcs[id]?.locationId)

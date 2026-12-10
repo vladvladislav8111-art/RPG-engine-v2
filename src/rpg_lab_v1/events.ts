@@ -6,6 +6,7 @@ import type {MigrationBackupReceipt} from "./migration_receipt.ts";
 import {validateLabSession,type LabSession,type LabMemory,type LabNpcState,
  type LabWorkOrder,type LabPlayerFeature} from "./session.ts";
 import type {LabPack} from "./engine.ts";
+import {applyLabMythicChanges,type LabMythicChange,type LabMythicReview} from "./mythic_network.ts";
 import {applyOrarioPlayerAction,type OrarioPlayerAction} from "./orario_player_event.ts";
 import {validateOrarioHeroProfile,type OrarioHeroProfile} from "./orario_player_hero.ts";
 import {freshChromaPalette,applyChromaPaletteChanges,
@@ -99,6 +100,7 @@ export type LabConfirmedEvent={
  socialDynamics?:LabSocialSignal[];
  rumorRelays?:LabRumorRelay[];
  ambientRumorChanges?:LabAmbientRumorChange[];
+ mythicChanges?:LabMythicChange[];mythicReview?:LabMythicReview;
  npcAdaptations?:LabNpcAdaptationChange[];
  npcSocial?:LabNpcSocialChange[];
  moodChanges?:LabNpcMoodChange[];
@@ -138,6 +140,8 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   throw Error("LAB_EVENT_CONFIRMATION_REQUIRED");
  if(event.gmPostRef!==undefined&&!good(event.gmPostRef))
   throw Error("LAB_GM_POST_REF_INVALID");
+ if(session.mythicNarrative&&event.kind==="player_turn"&&event.gmPostRef===undefined)
+  throw Error("LAB_MYTHIC_GM_POST_REF_REQUIRED");
  // Once this campaign begins exact five-post tracking, no further gameplay
  // event may silently evade it. Legacy saves without the counter remain valid.
  if(session.player.hero?.id==="hero.chroma"&&session.gmPostCadence&&
@@ -814,6 +818,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   time:event.time,knownBy:[...event.knownBy],
   ...(event.locationId?{locationId:event.locationId}:{})});
  next.gameClock=event.time;
+ applyLabMythicChanges(session,next,pack,event);
  validateLabSession(next,pack);
  return next;
 }
