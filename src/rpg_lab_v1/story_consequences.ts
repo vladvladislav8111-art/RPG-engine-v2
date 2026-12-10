@@ -3,6 +3,7 @@
  * Falna gains, fighting technique, personal ties and story history are distinct.
  */
 import type {LabPack} from "./engine.ts";
+import {previewLabPlotReminders} from "./plot_reminders.ts";
 import type {LabSession} from "./session.ts";
 import type {LabConfirmedEvent} from "./events.ts";
 export type LabStoryBeatDef={
@@ -302,6 +303,7 @@ export function previewLabStoryPaths(pack:LabPack,session:LabSession){
  return {schema:"RPG_LAB_STORY_PATHS_V1",
   projectId:session.projectId,sessionId:session.sessionId,
   candidateBeats:possible.slice(0,32),blockedBeats:blocked.slice(0,64),
+  plotReminders:previewLabPlotReminders(pack,session),
   storyFlags:Object.entries(flags).map(([id,f])=>({id,value:f.value,sourceRef:f.sourceRef})),
   techniques:Object.entries(session.storyState?.techniques??{}).map(([id,t])=>({
    id,traineeNpcId:t.traineeNpcId,mentorNpcId:t.mentorNpcId,

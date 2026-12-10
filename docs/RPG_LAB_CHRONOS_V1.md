@@ -1,0 +1,11 @@
+# RPG Lab CHRONOS v1.0
+
+Private GM reminders for independent narrative engines, integrated into the existing story-path and Living World V2 previews. No background worker, player quest, automatic commitment, or forced canon.
+
+The canonical DanMachi opening baseline is relative to Bell's first Minotaur rescue (D0). A confirmed story flag `chronos.anchor.first_minotaur` or `bell.first_minotaur` with a comparable narrative clock overrides the baseline. Otherwise the standard D0 anchor is a clearly marked assumption from the pack. Opening anchors cover D2 Hestia/Hephaestus, D5 Monsterphilia and independent Sword Oratoria line, D6–7 retrieval/Rivira, D10 Lili, D17 grimoire, D19 Ais/24F, D23 training, approximately D30 Minotaur and expedition. Source: https://danmachi.fandom.com/wiki/Timeline and https://danmachi.fandom.com/wiki/Sword_Oratoria_Episode_3 (secondary, conditional dates).
+
+Read `plotReminders` on every scene context/story paths and during world-cycle previews, including long time jumps. Review preparation, public cues, private hinge and prerequisite flags. A calendar reminder does not grant NPC knowledge, prove a completed task, set a flag, force a battle or assign XP. Resolve actual offscreen decisions with existing confirmed event fields. Do not invent past witnesses. Preserve independent plot progress when player stays elsewhere. Late arcs surface conditionally from active progress and confirmed prerequisite flags, not arbitrary deadlines.
+
+Existing storyFlagChanges may record `chronos.<id>.prepared`, `chronos.<id>.resolved`, `chronos.<id>.cancelled`, or `chronos.<id>.deferred` with source evidence. Resolved/cancelled/deferred suppress that baseline reminder; explicit false on a later event can reopen it. Deferral must be tracked as a worldProject/mythic thread with actual next review time; CHRONOS does not fabricate a replacement date. Confirm actual festival start with `monsterphilia.started`. A missed opening does not imply the Silverback escaped. Reconcile the world if the clock passes a target date; no forced catch-up. Related independent lines can intersect but never require the player to participate.
+
+GM-only diagnostics; player HUD/fog unaffected. Deployment limit 15/hour including test deployments. Prefer CI/local tests, one batched commit.

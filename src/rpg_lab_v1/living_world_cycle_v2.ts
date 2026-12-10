@@ -7,6 +7,7 @@
  */
 import type {LabPack,LabNpc} from "./engine.ts";
 import {previewLabMythicNetwork} from "./mythic_network.ts";
+import {previewLabPlotReminders} from "./plot_reminders.ts";
 import type {LabSession,LabNpcState,LabMemory} from "./session.ts";
 import {dueLabWorldProjects} from "./living_world.ts";
 import {readLabAmbientRumors} from "./ambient_rumors.ts";
@@ -279,6 +280,7 @@ export function previewLabLivingWorldCycle(pack:LabPack,
   focusEventRef:req.focusEventRef??null,
   significance,decisions,work,contacts,rumors,
   mythicNetwork:previewLabMythicNetwork(pack,session,req.npcIds,req.toMinute),
+  plotReminders:previewLabPlotReminders(pack,session,req.toMinute),
   localAmbientRumors:[...new Set([
    session.player.locationId,
    ...req.npcIds.map(id=>session.npcs[id]?.locationId)

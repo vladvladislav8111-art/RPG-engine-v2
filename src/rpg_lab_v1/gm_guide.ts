@@ -38,6 +38,7 @@ export const RPG_LAB_SCENE_REMINDER=[
  "Living World V2 proposes event significance, NPC decisions, canonical tone, independent contacts, due work and rumor routes together.",
  "RETE MYTHORUM: read mythicNetwork GM-only; distinct gmPostRef cadence 5/10/20/25/50, review independent lines, competing source-bound hypotheses, conflicts, artifacts and intersections; use mythicChanges/mythicReview on confirmed event CAS. No hidden worker or auto-belief.",
  "Long strict-game time skips require source-bound worldCycleReview, even if the player was elsewhere.",
+ "CHRONOS: check GM-only plotReminders every game post and clock skip. Prepare upcoming public events and private NPC plans independently of the player. Resolve overdue, deferred or diverged threads causally; never auto-commit canon or leak future events.",
  "Fresh DanMachi: player fog is separate from GM/private lore; never disclose future canon arcs until earned.",
  "Orario original Player: use the saved, player-confirmed hero profile, never a default Kai Arden identity, Jin-Woo biography, or Linos previous save when the campaign belongs to Chroma.",
  "Chroma permanent visible cues: white-root shoulder-length hair with moving turquoise/aqua palette, personal path symbols on both cheeks, light skin and lineage wind marks; exactly one unchanging black shard in the RIGHT iris. Load committed visibleFeatures before a scene, not from vague memory.",
