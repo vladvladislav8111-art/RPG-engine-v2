@@ -429,11 +429,11 @@ const topicWords=(dialogue:string)=>{
 /** Personal, bounded recollections sorted by actual dialogue topic,
  * salience, and recency. Never query another NPC's memory as a fallback. */
 export function recallLabNpcPersonalMemories(session:LabSession,npcId:string,
- dialogue:string,max=8):LabMemory[]{
+ dialogue:string,max=8,archived:LabMemory[]=[]):LabMemory[]{
  if(typeof dialogue!=="string"||dialogue.length>6000||
    !Number.isInteger(max)||max<1||max>24)
   throw Error("LAB_NPC_RECALL_REQUEST_INVALID");
- const own=session.npcs[npcId]?.memories??[];
+ const own=[...new Map([...archived,...(session.npcs[npcId]?.memories??[])].filter(m=>m.knownBy.includes(npcId)).map(m=>[m.sourceRef,m])).values()];
  const terms=topicWords(dialogue);
  const salience=(m:LabMemory)=>m.salience==="life_defining"?4:
   m.salience==="important"?3:m.salience==="ordinary"?2:1;
@@ -485,3 +485,4 @@ export function readLabMentionedNpcCores(pack:LabPack,session:LabSession,
   throw Error("LAB_NPC_MENTION_CONTEXT_TOO_LARGE");
  return out;
 }
+

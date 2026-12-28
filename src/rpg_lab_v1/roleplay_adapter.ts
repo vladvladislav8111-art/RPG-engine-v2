@@ -20,10 +20,13 @@ import {previewArmyBalance} from "./danmachi_shadow_balance.ts";
 import {readPrivateNpcSuspicion} from "./danmachi_suspicion.ts";
 import {RPG_LAB_SCENE_REMINDER,RPG_BRIDGE_GM_GUIDE_VERSION,
  CHROMA_GM_WELCOME_CARD,CHROMA_GM_FIVE_POST_CHECK} from "./gm_guide.ts";
-import type {LabSession} from "./session.ts";
+import type {LabSession,LabMemory} from "./session.ts";
+import type {RecallPair} from "./npc_memory_archive.ts";
 
 type Loaded={
  pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
+ readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
+ recallOwnedRefs?:(pairs:RecallPair[])=>Promise<void>;
 };
 export type LabRoleplayLoader=(projectId:string,sessionId:string)=>Promise<Loaded>;
 const good=(s:unknown)=>typeof s==="string"&&/^[A-Za-z0-9_-]{3,64}$/.test(s);
@@ -54,14 +57,16 @@ export async function readLabRoleplayScene(load:LabRoleplayLoader,
  if(npcIds.length>8||(npcIds.length===0&&
    s.session.player.hero?.id!=="hero.chroma"))
   throw Error("LAB_ROLEPLAY_SCENE_NPC_SELECTION_INVALID");
+ if(request.eventRef&&s.recallOwnedRefs)await s.recallOwnedRefs(npcIds.map(npcId=>({npcId,sourceRef:request.eventRef!})));
  const brief=buildLabSceneBrief(s.pack,s.session,{
   npcIds,eventRef:request.eventRef,
   featureIds:request.featureIds,maxMemories:request.maxMemories??8,
  });
+ const archive=request.dialogueText!==undefined&&s.readArchivedMemories?await s.readArchivedMemories(npcIds):{};
  const dialogueMemories=request.dialogueText===undefined?[]:
   npcIds.map(npcId=>({npcId,
    memories:recallLabNpcPersonalMemories(
-    s.session,npcId,request.dialogueText!,request.maxMemories??8)}));
+    s.session,npcId,request.dialogueText!,request.maxMemories??8,archive[npcId]??[])}));
  const from=narrativeMinute(s.session.gameClock);
  const to=request.toMinute;
  if(to!==undefined&&(from===null||!Number.isSafeInteger(to)||
@@ -184,6 +189,11 @@ export type LabRoleplayNarrationRequest=LabNarrativeReviewRequest&{
 export async function reviewLabRoleplayScene(load:LabRoleplayLoader,
  request:LabRoleplayNarrationRequest){
  const s=await loadExact(load,request.projectId,request.sessionId);
+ if(s.recallOwnedRefs){
+  const pairs=[...(request.requiredMemoryRefs??[]),...request.beats.flatMap(b=>b.factRefs.map(sourceRef=>({npcId:b.actorId,sourceRef})))];
+  if(pairs.length>128)throw Error("LAB_MEMORY_RECALL_BATCH_LIMIT");
+  await s.recallOwnedRefs(pairs);
+ }
  const reviewed=reviewLabNarration(s.pack,s.session,{
   npcIds:request.npcIds,expectedSessionRevision:request.expectedSessionRevision,
   beats:request.beats,contextEventRef:request.contextEventRef,
@@ -216,3 +226,4 @@ export async function readLabMentionedNpcDialogue(load:LabRoleplayLoader,
   packRevision:s.packRevision,
   sessionRevision:s.sessionRevision,sourceAttestedBySave:true};
 }
+

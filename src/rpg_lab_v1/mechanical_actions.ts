@@ -3,12 +3,12 @@
  * deltas or random seeds; resource bounds are checked after each action. */
 import type {LabPack} from "./engine.ts";
 import type {LabSession} from "./session.ts";
-import {narrativeMinute} from "./events.ts";
+import {elapsedLabMs} from "./game_clock.ts";
 import type {LabTurnWithPlan} from "./turn_guard.ts";
 import {evaluateFormula} from "./formulas.ts";
 const ID=/^[A-Za-z_][A-Za-z0-9_.:-]{0,79}$/;
 const good=(x:unknown):x is string=>typeof x==="string"&&ID.test(x)&&!["constructor","prototype","__proto__"].includes(x);
-export type LabActionRule={maxCount:number;minutesPerUse:number;
+export type LabActionRule={maxCount:number;minutesPerUse?:number;secondsPerUse?:number;
  resourceFormulas?:Record<string,string>;inventoryFormulas?:Record<string,string>;
  locationIds?:string[]};
 export type LabEngineAction={ruleId:string;count:number};
@@ -16,7 +16,10 @@ export function validateLabActionRules(rules:Record<string,LabActionRule>,pack:L
  if(!rules||typeof rules!=="object"||Array.isArray(rules)||Object.keys(rules).length>128)throw Error("LAB_ACTION_RULES_INVALID");
  for(const [id,r] of Object.entries(rules)){
   if(!good(id)||!r||!Number.isInteger(r.maxCount)||r.maxCount<1||r.maxCount>10000||
-   !Number.isInteger(r.minutesPerUse)||r.minutesPerUse<0||r.minutesPerUse>10080||
+   ((r.minutesPerUse===undefined)===(r.secondsPerUse===undefined))||
+   (r.minutesPerUse!==undefined&&(!Number.isInteger(r.minutesPerUse)||r.minutesPerUse<0||r.minutesPerUse>10080))||
+   (r.secondsPerUse!==undefined&&(!Number.isFinite(r.secondsPerUse)||r.secondsPerUse<0||r.secondsPerUse>604800||
+     Math.abs(r.secondsPerUse*1000-Math.round(r.secondsPerUse*1000))>1e-6))||
    (r.locationIds!==undefined&&(!Array.isArray(r.locationIds)||r.locationIds.some(x=>!pack.locations[x]))))
    throw Error("LAB_ACTION_RULE_INVALID:"+id);
   for(const [kind,defs] of [["resource",r.resourceFormulas],["inventory",r.inventoryFormulas]] as const){
@@ -37,10 +40,10 @@ export function resolveLabMechanicalActions(pack:LabPack,session:LabSession,even
  }
  if(!pack.actionRules||!Array.isArray(event.engineActions)||event.engineActions.length<1||event.engineActions.length>32||
   event.effects||event.linos||event.playerSystem||event.kind!=="player_turn")throw Error("LAB_ENGINE_ACTION_CONFLICT");
- const start=narrativeMinute(session.gameClock),end=narrativeMinute(event.time);
- if(start===null||end===null||end<start)throw Error("LAB_ENGINE_ACTION_CLOCK_INVALID");
+ const elapsed=elapsedLabMs(session.gameClock,event.time);
+ if(elapsed===null||elapsed<0)throw Error("LAB_ENGINE_ACTION_CLOCK_INVALID");
  const resources={...session.player.resources},inventory={...session.player.inventory};
- const receipt=[];let totalMinutes=0,totalUses=0;
+ const receipt=[];let totalMs=0,totalUses=0;
  for(const a of event.engineActions){
   if(!a||!good(a.ruleId)||!Object.hasOwn(pack.actionRules,a.ruleId))throw Error("LAB_ENGINE_ACTION_UNKNOWN");
   const rule=pack.actionRules[a.ruleId];
@@ -49,12 +52,13 @@ export function resolveLabMechanicalActions(pack:LabPack,session:LabSession,even
     (rule.locationIds&&event.playerLocationId!==undefined&&event.playerLocationId!==session.player.locationId))
    throw Error("LAB_ENGINE_ACTION_BOUNDS");
   totalUses+=a.count;if(totalUses>10000)throw Error("LAB_ENGINE_ACTION_BATCH_LIMIT");
-  const minutes=rule.minutesPerUse*a.count;
-  totalMinutes+=minutes;if(totalMinutes>end-start)throw Error("LAB_ENGINE_ACTION_TIME_INSUFFICIENT");
+  const ms=rule.minutesPerUse!==undefined?rule.minutesPerUse*60000:Math.round(rule.secondsPerUse!*1000);
+  const minutes=ms*a.count/60000;
+  totalMs+=ms*a.count;if(totalMs>elapsed)throw Error("LAB_ENGINE_ACTION_TIME_INSUFFICIENT");
   // Count is evaluated one use at a time: an action cannot spend resources
   // gained only later, and multiple casts cannot bypass a resource floor.
   for(let i=0;i<a.count;i++){
-   const env:Record<string,number>={count:1,minutes:rule.minutesPerUse};
+   const env:Record<string,number>={count:1,minutes:ms/60000,seconds:ms/1000};
    for(const [k,v] of Object.entries(session.player.stats))if(/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))env["stat_"+k]=v;
    for(const [k,v] of Object.entries(resources))if(/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))env["resource_"+k]=v;
    const pendingResources:Record<string,number>={},pendingInventory:Record<string,number>={};
@@ -62,7 +66,7 @@ export function resolveLabMechanicalActions(pack:LabPack,session:LabSession,even
     const def=pack.resources[k],current=resources[k]??def.min;
     const delta=evaluateFormula(pack.formulas[f],env,pack.formulas,[f]);
     const next=current+delta;if(next<def.min-1e-8)throw Error("LAB_ENGINE_RESOURCE_INSUFFICIENT:"+k);
-    pendingResources[k]=Math.min(def.max,next);
+    pendingResources[k]=Math.max(def.min,Math.min(def.max,next));
    }
    for(const [k,f] of Object.entries(rule.inventoryFormulas??{})){
     const delta=evaluateFormula(pack.formulas[f],env,pack.formulas,[f]);

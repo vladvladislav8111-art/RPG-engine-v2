@@ -9,7 +9,7 @@ const rank=(s?:string)=>s==="life_defining"?4:s==="important"?3:s==="ordinary"?2
 export type LabMemoryViewRequest={
  npcIds?:string[];maxPerNpc?:number;includePrivate?:boolean;query?:string;
 };
-export function reviewLabSessionMemory(pack:LabPack,session:LabSession,req:LabMemoryViewRequest={}){
+export function reviewLabSessionMemory(pack:LabPack,session:LabSession,req:LabMemoryViewRequest={},archived:Record<string,LabMemory[]>={}){
  validateLabSession(session,pack);
  if(!req||typeof req!=="object"||Array.isArray(req))throw Error("LAB_MEMORY_QUERY_INVALID");
  const npcIds=req.npcIds??Object.keys(session.npcs).slice(0,12);
@@ -25,7 +25,8 @@ export function reviewLabSessionMemory(pack:LabPack,session:LabSession,req:LabMe
  const needle=query.trim().toLowerCase();
  const report=npcIds.map(npcId=>{
   const state=session.npcs[npcId];
-  const memories=(state?.memories??[]).filter(m=>
+  const all=[...new Map([...(archived[npcId]??[]),...(state?.memories??[])].map(m=>[m.sourceRef,m])).values()];
+  const memories=all.filter(m=>
     (includePrivate||m.privacy==="public")&&
     (!needle||[m.summary,m.sourceRef,m.sourceActor??"",m.locationId??""]
        .some(t=>t.toLowerCase().includes(needle))));
@@ -49,7 +50,7 @@ export function reviewLabSessionMemory(pack:LabPack,session:LabSession,req:LabMe
        (p.lastInterpretation??"").toLowerCase().includes(needle))
       .slice(0,maxPerNpc),
     matchingMemoryCount:memories.length,
-    hiddenOrUnselectedCount:(state?.memories.length??0)-selected.length,
+    hiddenOrUnselectedCount:all.length-selected.length,
     canonicalPersonalityChanged:false};
  });
  return {schema:"RPG_LAB_MEMORY_VIEW_V1",projectId:session.projectId,
@@ -63,3 +64,4 @@ export function reviewLabSessionMemory(pack:LabPack,session:LabSession,req:LabMe
     x.outcome.toLowerCase().includes(needle))).slice(-32),
   notes:"Subjective perceptions, hearsay and goal proposals are not objective canon. Features require direct sightings to increase habituation."};
 }
+

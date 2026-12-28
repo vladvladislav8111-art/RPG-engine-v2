@@ -147,3 +147,99 @@ Deno.test("300 actual RPG Lab semantic turns with persisted archive and no KV",a
   assert.equal(f.writes,301);
  }finally{config.rpgLabAutonomous=old;}
 });
+
+Deno.test("Archive rotation preserves exact events, stamps, duplicate checks and isolation",async()=>{
+ const {emptyLabArchiveDocument}=await import("../src/rpg_lab_v1/google_docs_storage.ts");
+ const {f}=setup();const ids=["doc-alpha-archive-zero","doc-alpha-archive-one"];
+ ids.forEach((id,i)=>f.docs.set(id,{text:emptyLabArchiveDocument("alpha",i),rev:1}));
+ const db=new GoogleDocsLabStorage({alpha:"doc-alphabet",beta:"doc-beta-test"},f,true,{alpha:ids});
+ const tx=db.atomic().set(K("alpha"),{revision:512});
+ for(let i=0;i<512;i++)tx.set(["rpg-lab-v1","event_refs","alpha","main","e"+i],{i});
+ const done=await tx.commit();assert.equal(done.ok,true);assert.equal(f.writes,2);
+ const fresh=new GoogleDocsLabStorage({alpha:"doc-alphabet"},f,true,{alpha:ids});
+ let n=0;for await(const r of fresh.list<{i:number}>({prefix:["rpg-lab-v1","event_refs","alpha","main"]})){
+  assert.equal(r.versionstamp,done.ok?done.versionstamp:null);n++;
+ }
+ assert.equal(n,512);
+ const ref=["rpg-lab-v1","event_refs","alpha","main","e0"];
+ assert.deepEqual((await fresh.get(ref)).value,{i:0});
+ assert.equal((await fresh.atomic().check({key:ref,versionstamp:null}).set(ref,{i:999}).commit()).ok,false);
+ await assert.rejects(fresh.set(ref,{i:999}),/ARCHIVE_IMMUTABLE/);
+ assert.equal((await fresh.get<{revision:number}>(K("alpha"))).value?.revision??0,512);
+ const archive=f.docs.get(ids[0])!;archive.text=archive.text.replace(/\n[0-9a-f]{64}\n/,"\n"+"0".repeat(64)+"\n");
+ await assert.rejects(fresh.get(ref),/ARCHIVE_INTEGRITY/);
+});
+Deno.test("Unpublished archive written before failed head CAS stays unreachable; retry reuses only identical orphan",async()=>{
+ const {emptyLabArchiveDocument}=await import("../src/rpg_lab_v1/google_docs_storage.ts");
+ const f=new Fake();f.add("doc-alphabet","alpha");
+ const slot="doc-alpha-archive-zero";f.docs.set(slot,{text:emptyLabArchiveDocument("alpha",0),rev:1});
+ const original=f.replace.bind(f);let conflict=true;
+ f.replace=async(id,base,text)=>{if(id==="doc-alphabet"&&conflict){conflict=false;throw new DocsConflict();}await original(id,base,text);};
+ const db=new GoogleDocsLabStorage({alpha:"doc-alphabet"},f,true,{alpha:[slot]});
+ const tx=db.atomic().set(K("alpha"),{revision:1});
+ for(let i=0;i<512;i++)tx.set(["rpg-lab-v1","event_refs","alpha","main","e"+i],{i});
+ assert.equal((await tx.commit()).ok,false);
+ assert.equal(f.writes,1);assert.equal((await db.get(K("alpha"))).value,null);
+ assert.equal((await db.get(["rpg-lab-v1","event_refs","alpha","main","e0"])).value,null);
+ await db.assertEmptyProject("alpha");
+ // A different archive is not allowed to overwrite the orphan.
+ const retry=db.atomic().set(K("alpha"),{revision:2});
+ for(let i=0;i<512;i++)retry.set(["rpg-lab-v1","event_refs","alpha","main","x"+i],{i});
+ await assert.rejects(retry.commit(),/SLOTS_EXHAUSTED/);
+ assert.equal((await db.get(K("alpha"))).value,null);assert.equal(f.writes,1);
+});
+Deno.test("Long semantic play rotates memories without losing private or prior evidence",async()=>{
+ const {emptyLabArchiveDocument}=await import("../src/rpg_lab_v1/google_docs_storage.ts");
+ const {commitLabCampaignEventInKv}=await import("../src/rpg_lab_v1/http.ts");
+ const {encodeLabPack}=await import("../src/rpg_lab_v1/storage_codec.ts");
+ const {encodeLabSession,decodeLabSession}=await import("../src/rpg_lab_v1/session_storage.ts");
+ const {readArchivedNpcMemories}=await import("../src/rpg_lab_v1/npc_memory_archive.ts");
+ const {reviewLabSessionMemory}=await import("../src/rpg_lab_v1/memory_view.ts");
+ const {f}=setup();const slots=Array.from({length:8},(_,i)=>"doc-alpha-archive-"+i);
+ slots.forEach((id,i)=>f.docs.set(id,{text:emptyLabArchiveDocument("alpha",i),rev:1}));
+ const db=new GoogleDocsLabStorage({alpha:"doc-alphabet"},f,true,{alpha:slots});
+ const pack:import("../src/rpg_lab_v1/engine.ts").LabPack={
+  schema:"RPG_LAB_PACK_V1",projectId:"alpha",worldId:"test.space",
+  formulas:{},resources:{},lootTables:{},prices:{},economy:{taxRate:0},
+  locations:{port:{name:"Port",kind:"room",neighbors:{}}},
+  npcProfiles:{crew:{name:"Crew",canonRef:"canon.crew",traits:["dutiful"],goals:["audit"],knownFacts:[]},other:{name:"Other",canonRef:"canon.other",traits:["curious"],goals:["work"],knownFacts:[]}},
+  progression:{}};
+ const session:import("../src/rpg_lab_v1/session.ts").LabSession={
+  schema:"RPG_LAB_SESSION_V1",projectId:"alpha",sessionId:"main",gameClock:"D1 00:00:00",
+  player:{resources:{},stats:{},inventory:{},locationId:"port"},discovered:["port"],npcs:{},events:[]};
+ const headKey=K("alpha");
+ await db.atomic().set(["rpg-lab-v1","projects","alpha"],await encodeLabPack(pack,1)).set(headKey,await encodeLabSession(session,pack,1)).commit();
+ for(let i=1;i<=525;i++){
+  const h="00",m=String(Math.floor(i/60)).padStart(2,"0"),sec=String(i%60).padStart(2,"0"),time="D1 "+h+":"+m+":"+sec;
+  await withLabDocsScope(()=>commitLabCampaignEventInKv(db,{projectId:"alpha",sessionId:"main",expectedRevision:i,
+   event:{sourceRef:"e"+i,time,kind:"player_turn",summary:"Observation "+i,knownBy:["crew"],gmConfirmed:true,
+    observations:[{npcId:"crew",channel:"seen",perceivedFact:i===1?"Unique private clue":"Observation "+i,learnedAt:time,confidence:"certain",salience:"ordinary",privacy:"private"}]}}));
+ }
+ const read=await db.get<import("../src/rpg_lab_v1/session_storage.ts").LabSessionStored>(headKey);
+ const live=await decodeLabSession(read.value!,pack);
+ const archived=await readArchivedNpcMemories(db,live,["crew","other"]);
+ assert.equal(new Set([...live.npcs.crew.memories,...archived.crew].map(m=>m.sourceRef)).size,525);
+ assert.equal(archived.other.length,0);assert.ok(live.npcs.crew.memories.length<384);
+ assert.equal(reviewLabSessionMemory(pack,live,{npcIds:["crew"],query:"Unique private clue"},archived).npcSummaries[0].matchingMemoryCount,0);
+ assert.equal(reviewLabSessionMemory(pack,live,{npcIds:["crew"],includePrivate:true,query:"Unique private clue"},archived).npcSummaries[0].matchingMemoryCount,1);
+ const result=await withLabDocsScope(()=>commitLabCampaignEventInKv(db,{projectId:"alpha",sessionId:"main",expectedRevision:526,
+  event:{sourceRef:"e526",time:"D1 00:08:46",kind:"player_turn",summary:"Old clue referenced",knownBy:["crew"],gmConfirmed:true,
+   npcDecisionChanges:[{npcId:"crew",subjectId:"clue",stance:"accept",reason:"The original personal observation remains valid.",evidenceRefs:["e1"],privacy:"private"}]}}));
+ assert.equal(result.revision,527);
+ assert.ok(f.writes>527); // actual external archive documents were used
+});
+
+Deno.test("Google Docs 429 reads retry with bounded delay; write is never silently replayed",async()=>{
+ const waits:number[]=[],methods:string[]=[];
+ const fetcher=async(input:RequestInfo|URL,init?:RequestInit)=>{
+  const req=new Request(input,init);methods.push(req.method);
+  if(req.method==="POST")return new Response("",{status:429});
+  if(methods.length===1)return new Response("",{status:429,headers:{"Retry-After":"1"}});
+  return Response.json({documentId:"doc-alphabet",revisionId:"rev0",
+   tabs:[{tabProperties:{tabId:"t.0"},documentTab:{body:{content:[{endIndex:1,sectionBreak:{}},{endIndex:6,paragraph:{elements:[{textRun:{content:"test\n"}}]}}]}}}]});
+ };
+ const api=new GoogleDocsApiTransport(async()=>"fake-token",fetcher as typeof fetch,async ms=>{waits.push(ms);});
+ const base=await api.read("doc-alphabet");assert.deepEqual(waits,[1000]);
+ await assert.rejects(api.replace("doc-alphabet",base,"next"),/RATE_LIMIT/);
+ assert.deepEqual(methods,["GET","GET","POST"]);
+});

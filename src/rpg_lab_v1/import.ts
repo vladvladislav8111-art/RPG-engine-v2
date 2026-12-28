@@ -38,7 +38,7 @@ const num=(v:string|undefined,optional=false):number|undefined=>{
  return Number(v);
 };
 function merged(base:LabPack,patch:Record<string,unknown>):LabPack{
- const allowed=new Set(["formulas","resources","lootTables","prices","economy","locations","npcProfiles","progression","recipes","worldProcesses","encounterProfiles","bestiary"]);
+ const allowed=new Set(["formulas","resources","lootTables","prices","economy","locations","npcProfiles","progression","recipes","worldProcesses","encounterProfiles","bestiary","autonomyRules","actionRules","continuousRules"]);
  if(!patch||typeof patch!=="object"||Array.isArray(patch))throw Error("LAB_PATCH_INVALID");
  for(const k of Object.keys(patch))if(!allowed.has(k))throw Error("LAB_PATCH_UNKNOWN_SECTION:"+k);
  const copy=structuredClone(base) as LabPack;
@@ -146,3 +146,4 @@ export function importLabFile(base:LabPack|null,projectId:string,input:LabFileIm
  }else throw Error("LAB_CSV_TABLE_NOT_SUPPORTED");
  return merged(base,patch);
 }
+

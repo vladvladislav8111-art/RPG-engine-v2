@@ -32,6 +32,8 @@ export type LabPlayerFeature={
 export type LabNpcState={knownFacts:string[];memories:LabMemory[];currentGoal?:string;
  relationships?:Record<string,string>;perceptions?:Record<string,NpcFeatureMemory>;
  mood?:LabNpcMood;decisions?:Record<string,LabNpcDecision>;
+ /** Completed one-shot engine tasks, including archived decisions. */
+ autonomyHistory?:string[];
  socialDynamics?:Record<string,LabSocialVector>;
  adaptations?:Record<string,LabNpcAdaptationState>;
  locationId?:string;locationSourceRef?:string;suspicion?:NpcPlayerSuspicion;};
@@ -178,6 +180,7 @@ export function validateLabSession(s:LabSession,pack:LabPack):LabSession{
    }
   }
   if(state.mood!==undefined)validateLabNpcMood(state.mood);
+  if(state.autonomyHistory!==undefined&&(!list(state.autonomyHistory,4096)||new Set(state.autonomyHistory).size!==state.autonomyHistory.length))throw Error("LAB_NPC_AUTONOMY_HISTORY_INVALID");
   if(state.decisions!==undefined){
    if(!map(state.decisions,32))throw Error("LAB_NPC_DECISIONS_INVALID");
    for(const [subjectId,decision] of Object.entries(state.decisions)){

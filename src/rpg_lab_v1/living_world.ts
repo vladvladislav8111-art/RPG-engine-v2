@@ -150,7 +150,7 @@ export function buildLabSceneBrief(pack:LabPack,session:LabSession,req:LabSceneB
     needsRealObservationForMemory:true,
     mustNotInheritOtherNpcFamiliarity:true};
   });
-  const ownsSources=new Set((state?.memories??[]).flatMap(m=>[m.sourceRef,...(m.relayedSourceRef?[m.relayedSourceRef]:[])]));
+  const ownsSources=new Set((state?.memories??[]).flatMap(m=>[m.sourceRef,...(m.relayedSourceRef?[m.relayedSourceRef]:[]),...(m.originSourceRef?[m.originSourceRef]:[])]));
   const knownWorldEvidence=Object.values(session.worldEvidence??{})
    .filter(f=>ownsSources.has(f.sourceRef))
    .sort((a,b)=>{
@@ -210,3 +210,4 @@ export function buildLabSceneBrief(pack:LabPack,session:LabSession,req:LabSceneB
   ],
  };
 }
+

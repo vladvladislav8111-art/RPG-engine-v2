@@ -72,3 +72,86 @@ Deno.test("Transformative evidence triggers only a representative who knows the 
  assert.equal(next.npcs.remote.decisions?.["reaction.assess.remote.device"],undefined);
  auto=planAutonomousTurn(p,next,event("turn2","D1 00:25"));assert.equal(auto.receipt.reactionIds.length,0);
 });
+
+Deno.test("Exact time supports Somnia and Stella sub-minute clocks, rejects backdating and unconfigured year crossings",async()=>{
+ const {elapsedLabMs}=await import("../src/rpg_lab_v1/game_clock.ts");
+ assert.equal(elapsedLabMs("Д12 14:02:15.382","Д12 14:06:15.382"),240000);
+ assert.equal(elapsedLabMs("742.198 03:37:54.065","742.198 03:38:00.000"),5935);
+ assert.equal(elapsedLabMs("D12 14:02:15,75","D12 14:02:16.125"),375);
+ assert.throws(()=>elapsedLabMs("742.366 23:59","743.001 00:00"),/CALENDAR_BOUNDARY/);
+ const p=pack(),s=session();s.gameClock="D1 00:00:59.900";
+ p.actionRules!.cast={maxCount:30,secondsPerUse:2,resourceFormulas:{mana:"cast_cost"}};
+ assert.throws(()=>resolveLabMechanicalActions(p,s,{...event("e","D1 00:01:00"),engineActions:[{ruleId:"cast",count:1}]}),/TIME_INSUFFICIENT/);
+ assert.throws(()=>applyGuardedLabEvent(s,p,event("e","D1 00:00:59.800"),1),/CLOCK_REGRESSION/);
+ const x=resolveLabMechanicalActions(p,s,{...event("e","D1 00:01:03.900"),engineActions:[{ruleId:"cast",count:2}]});
+ assert.equal(x.receipt[0].minutes,4/60);
+});
+Deno.test("Continuous processes conserve coupled stocks, start on next interval, stop when capacity reached",async()=>{
+ const {resolveLabContinuousProcesses}=await import("../src/rpg_lab_v1/continuous_process.ts");
+ const p=pack(),s=session();
+ p.resources={...p.resources,raw:{min:0,max:100},work:{min:0,max:100},active:{min:0,max:1}};
+ s.player.resources={...s.player.resources,raw:20,work:5,active:1};s.gameClock="742.198 10:33:00";
+ p.continuousRules={factory:{activeResource:"active",resourceRatesPerHour:{raw:-17.0775,work:17.0775}}};
+ validateLabPack(p);
+ const e=event("turn1","742.198 10:34:00");
+ let r=resolveLabContinuousProcesses(p,s,e);
+ assert.ok(Math.abs((r.event.effects?.resources?.work??0)-0.284625)<1e-10);
+ assert.ok(Math.abs((r.event.effects?.resources?.raw??0)+0.284625)<1e-10);
+ s.player.resources.raw=0.1;r=resolveLabContinuousProcesses(p,s,e);
+ assert.ok(Math.abs((r.event.effects?.resources?.work??0)-0.1)<1e-10);
+ assert.ok(r.receipt[0].workedSeconds<60);
+ s.player.resources.active=0;r=resolveLabContinuousProcesses(p,s,{...e,effects:{resources:{active:1}}},true);
+ assert.equal(r.receipt.length,0);
+ assert.throws(()=>resolveLabContinuousProcesses(p,s,{...e,effects:{resources:{work:9}}}),/MANUAL_DELTA_FORBIDDEN/);
+});
+
+Deno.test("Long prose source retains latest corrections; structured files remain strict",async()=>{
+ const {readDriveSourceText}=await import("../src/rpg_lab_v1/google_drive.ts");
+ const {mergeGoogleProjectSources}=await import("../src/rpg_lab_v1/google_merge.ts");
+ const text="АКТУАЛЬНО Д12, T1005 → 1006\n"+"Старый журнал 🌙.\n".repeat(30000)+"\nE1009 | new state\nR1009-REPLAY | corrected response.";
+ const large=await readDriveSourceText(new Response(text),true);
+ assert.equal(large.abridged,true);assert.ok(large.text.length<90000);assert.ok(large.text.includes("R1009-REPLAY"));
+ const r=mergeGoogleProjectSources(pack(),[{id:"fixture",name:"08 — Текущее сохранение",mimeType:"application/vnd.google-apps.document",modifiedTime:"",...large}]);
+ assert.equal(r.notes[0].checkpointAudit?.headerTurn,1005);
+ assert.equal(r.notes[0].checkpointAudit?.latestTurn,1009);
+ assert.equal(r.notes[0].checkpointAudit?.staleHeader,true);
+ assert.ok(r.notes[0].excerpt.includes("R1009-REPLAY"));
+ assert.equal(r.imported.length,0);
+ await assert.rejects(readDriveSourceText(new Response(text),false),/TEXT_LIMIT/);
+});
+
+Deno.test("Zero-delay faction reacts on the same witnessed discovery; superseded evidence is not resurrected",()=>{
+ const p=pack(),s=session();
+ p.autonomyRules={reactions:[{id:"assess",actorId:"listener",terms:["device"],minimum:"transformative",stance:"approach",action:"Assess",outcome:"An assessment began.",delayMinutes:0}]};
+ s.roleplayGuard=undefined;
+ const time="D1 00:01";
+ const e:LabTurnWithPlan={...event("discover",time),knownBy:["listener"],observations:[{npcId:"listener",channel:"seen",perceivedFact:"A rare device",learnedAt:time,confidence:"certain",salience:"important",privacy:"private"}],
+  worldEvidence:[{factId:"newdevice",statement:"A rare device",scope:"one device",kind:"observed",level:"established",significance:"transformative",observedBy:["listener"]}]};
+ const r=planAutonomousTurn(p,s,e);
+ assert.deepEqual(r.receipt.reactionIds,["assess.newdevice"]);
+ const next=applyGuardedLabEvent(s,p,e,1,undefined,undefined,{event:r.event,reviewedActors:r.receipt.reviewedActors}).next;
+ assert.equal(next.npcs.listener.decisions?.["reaction.assess.newdevice"].stance,"approach");
+ const other=structuredClone(s);
+ other.worldEvidence={old:{factId:"old",sourceRef:"news",statement:"A rare device",scope:"one device",kind:"observed",level:"established",significance:"transformative",observedBy:["witness"]},
+  corrected:{factId:"corrected",sourceRef:"corr",statement:"Misclassified observation",scope:"same object",kind:"observed",level:"established",significance:"notable",observedBy:["witness"],supersedesFactId:"old"}};
+ p.autonomyRules!.reactions![0].actorId="witness";
+ assert.deepEqual(planAutonomousTurn(p,other,event()).receipt.reactionIds,[]);
+});
+
+Deno.test("More than 32 independent one-shot tasks do not exhaust the NPC decision window or repeat",async()=>{
+ const {planNpcMemoryWindow}=await import("../src/rpg_lab_v1/npc_memory_archive.ts");
+ const p=pack();let s=session();s.roleplayGuard=undefined;
+ p.autonomyRules={scheduled:Array.from({length:60},(_,i)=>({id:"work"+i,actorId:"remote",minute:1440+i,
+  action:"Perform scheduled work",outcome:"The approved check finished.",privacy:"hidden" as const}))};
+ const executed=new Set<string>(),archived=new Set<string>();
+ for(let i=1;i<=70;i++){
+  const plan=planNpcMemoryWindow(s);s=plan.working;
+  for(const d of plan.decisions){assert.ok(!archived.has(d.decision.subjectId));archived.add(d.decision.subjectId);}
+  const e=event("turn"+i,"D1 "+String(Math.floor(i/60)).padStart(2,"0")+":"+String(i%60).padStart(2,"0"));
+  const r=planAutonomousTurn(p,s,e);
+  for(const id of r.receipt.scheduledIds){assert.ok(!executed.has(id));executed.add(id);}
+  s=applyGuardedLabEvent(s,p,e,i,undefined,undefined,{event:r.event,reviewedActors:r.receipt.reviewedActors}).next;
+ }
+ assert.equal(executed.size,60);assert.ok(archived.size>0);
+ assert.equal(archived.size,Object.keys(s.npcs.remote.autonomyHistory??[]).length);
+});

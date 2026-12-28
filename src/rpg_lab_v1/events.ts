@@ -1,3 +1,4 @@
+import {elapsedLabMs,labClockMinute} from "./game_clock.ts";
 import type {MigrationBackupReceipt} from "./migration_receipt.ts";
 /**
  * Confirmed, source-tagged, CAS-ready RPG Lab turn event.
@@ -119,18 +120,12 @@ export type LabConfirmedEvent={
 const channels=["seen","heard","experienced","report","rumor","deduction"];
 /** A narrative clock may be D1 HH:MM or Day 1 HH:MM. Nonmatching clocks
  * remain opaque, rather than enforcing an invented real-world timestamp. */
-export function narrativeMinute(s:string):number|null{
- const match=/^(?:D\s*|Day\s+|День\s+)(\d+)\s*,?\s+(\d\d):(\d\d)$/iu.exec(s);
- if(!match)return null;
- const day=Number(match[1]),hour=Number(match[2]),minute=Number(match[3]);
- if(!Number.isSafeInteger(day)||day<0||day>100000||hour>23||minute>59)return null;
- return day*1440+hour*60+minute;
-}
+export function narrativeMinute(s:string):number|null{return labClockMinute(s);}
 /** The new Linos event stream requires comparable clocks to prevent free
  * regeneration from narratively ambiguous time jumps. */
 function nextTimeValid(after:string,before:string):boolean{
- const a=narrativeMinute(after),b=narrativeMinute(before);
- return a!==null&&b!==null&&a>=b;
+ const elapsed=elapsedLabMs(before,after);
+ return elapsed!==null&&elapsed>=0;
 }
 
 export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:LabConfirmedEvent,historicProof?:LabSession["events"][number],backupReceipt?:MigrationBackupReceipt):LabSession{
@@ -151,8 +146,9 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   throw Error("LAB_EVENT_LOCATION_INVALID");
  if(event.playerLocationId!==undefined&&(!good(event.playerLocationId)||!pack.locations[event.playerLocationId]))
   throw Error("LAB_EVENT_PLAYER_LOCATION_INVALID");
+ const elapsed=elapsedLabMs(session.gameClock,event.time);
  const previousMinute=narrativeMinute(session.gameClock),nextMinute=narrativeMinute(event.time);
- if(previousMinute!==null&&nextMinute!==null&&nextMinute<previousMinute)
+ if(elapsed!==null&&elapsed<0)
   throw Error("LAB_EVENT_CLOCK_REGRESSION");
  // Once persistent world work exists, every future clock advance must be
  // comparable. An opaque date cannot silently bypass the due-review gate.

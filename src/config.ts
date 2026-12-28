@@ -41,6 +41,7 @@ export const config = {
   // Explicit cutover: never silently fall back to KV if a Docs save fails.
   rpgLabStorage: rawEnv("RPG_LAB_STORAGE") ?? "kv",
   rpgLabDocsMap: rawEnv("RPG_LAB_DOCS_MAP") ?? "",
+  rpgLabDocsArchiveMap: rawEnv("RPG_LAB_DOCS_ARCHIVE_MAP") ?? "{}",
   rpgLabDocsMigrationEnabled: (rawEnv("RPG_LAB_DOCS_MIGRATION_ENABLED")??"false").toLowerCase()==="true",
   rpgLabAutonomous: (rawEnv("RPG_LAB_AUTONOMOUS") ?? "false").toLowerCase() === "true",
   legacyRuntimeDisabled: legacyDisabled,

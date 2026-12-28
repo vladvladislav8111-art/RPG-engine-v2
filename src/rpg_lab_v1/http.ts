@@ -1,7 +1,9 @@
+import {planNpcMemoryWindow,eventMemoryRefs,recallOwnedMemoryRefs,addMemoryArchiveRows,addDecisionArchiveRows,knownArchivedOrigin,memoryOrigin,readArchivedNpcMemories} from "./npc_memory_archive.ts";
+import {resolveLabContinuousProcesses} from "./continuous_process.ts";
 import {exportLabProjectBackup,restoreProjectBackupToDocs} from "./project_backup.ts";
 import {resolveLabMechanicalActions} from "./mechanical_actions.ts";
 import {planAutonomousTurn} from "./autonomous_turn.ts";
-import {GoogleDocsLabStorage,GoogleDocsApiTransport,parseLabDocsMap} from "./google_docs_storage.ts";
+import {GoogleDocsLabStorage,GoogleDocsApiTransport,parseLabDocsMap,parseLabDocsArchiveMap} from "./google_docs_storage.ts";
 import {getGoogleAccessToken} from "../auth.ts";
 import type {LabStorage} from "./lab_storage.ts";
 import {receiptForVerifiedSnapshot,migrationStateHash} from "./verified_chroma_backup.ts";
@@ -13,7 +15,7 @@ import {requireMigrationReceipt,type MigrationBackupReceipt} from "./migration_r
 import {config} from "../config.ts";
 import {validateLabPack,evaluateLabPack,type LabPack,type LabJob} from "./engine.ts";
 import {importLabFile,type LabFileImport} from "./import.ts";
-import {validateLabSession,withSessionDefaults,assertLabDirectSessionPutAllowed,type LabSession} from "./session.ts";
+import {validateLabSession,withSessionDefaults,assertLabDirectSessionPutAllowed,type LabSession,type LabMemory} from "./session.ts";
 import type {LabConfirmedEvent} from "./events.ts";
 import {applyGuardedLabEvent,type LabTurnWithPlan} from "./turn_guard.ts";
 import {encodeLabPack,decodeLabPack,type LabStored} from "./storage_codec.ts";
@@ -43,8 +45,9 @@ const reply=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status
 const keyOf=(id:string)=>([ROOT,"projects",id] as const);
 export async function storage():Promise<LabStorage>{
  if(config.rpgLabStorage==="google-docs"){
-  docsStorage??=new GoogleDocsLabStorage(parseLabDocsMap(config.rpgLabDocsMap),
-   new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites);
+  const map=parseLabDocsMap(config.rpgLabDocsMap);
+  docsStorage??=new GoogleDocsLabStorage(map,new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites,
+   parseLabDocsArchiveMap(config.rpgLabDocsArchiveMap,map));
   return docsStorage;
  }
  if(config.rpgLabStorage!=="kv")throw Error("LAB_STORAGE_BACKEND_INVALID");
@@ -153,7 +156,9 @@ export async function installFreshDanmachiWorld(projectId:string){
 }
 /** Authenticated internal loader for read-only Runtime Bridge memory view. */
 export async function loadLabSessionFromKv(projectId:string,sessionId:string):
- Promise<{pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number}>{
+ Promise<{pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
+ readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
+ recallOwnedRefs?:(pairs:import("./npc_memory_archive.ts").RecallPair[])=>Promise<void>}>{
  if(!projectRe.test(projectId)||!projectRe.test(sessionId))throw Error("LAB_SESSION_ID_INVALID");
  const {pack,revision:packRevision}=await loadLabProjectFromKv(projectId);
  const kv=await storage();
@@ -161,7 +166,12 @@ export async function loadLabSessionFromKv(projectId:string,sessionId:string):
  if(!saved.value)throw Error("LAB_SESSION_NOT_FOUND");
  const archive=await kv.get<LabArchiveMarker>(archivedLabKey(projectId,sessionId));
  if(archive.value)throw Error("LAB_CAMPAIGN_ARCHIVED");
- return {pack,packRevision,session:await decodeLabSessionFromKv(kv,projectId,sessionId,saved.value,pack),sessionRevision:saved.value.revision};
+ const session=await decodeLabSessionFromKv(kv,projectId,sessionId,saved.value,pack);
+ return {pack,packRevision,session,sessionRevision:saved.value.revision,
+  ...(kv.backend==="google-docs"?{
+   readArchivedMemories:(ids:string[])=>readArchivedNpcMemories(kv,session,ids),
+   recallOwnedRefs:async(pairs:import("./npc_memory_archive.ts").RecallPair[])=>{await recallOwnedMemoryRefs(kv,session,pack,pairs);}
+  }:{})};
 }
 /** Shared write gate for HTTP and the opt-in ChatGPT MCP tool.
  * Does not ever open or alter the legacy Shura save keyspace.
@@ -235,7 +245,7 @@ export async function commitLabCampaignEvent(args:{
 }):Promise<{ok:true;revision:number;projectId:string;sessionId:string;
  sourceRef:string;gameClock:string;rememberedBy:string[];legacySaveTouched:false;
  roleplayGuardRequired:boolean;roleplayGuardVerified:boolean;huntReceipt?:HuntReceipt;
- autonomous?:ReturnType<typeof planAutonomousTurn>["receipt"];mechanical?:ReturnType<typeof resolveLabMechanicalActions>["receipt"]}>{
+ autonomous?:ReturnType<typeof planAutonomousTurn>["receipt"];mechanical?:ReturnType<typeof resolveLabMechanicalActions>["receipt"];continuous?:ReturnType<typeof resolveLabContinuousProcesses>["receipt"]}>{
  const loaded=await loadLabProjectFromKv(args.projectId);
  return commitLabCampaignEventInKv(await storage(),args,loaded);
 }
@@ -310,7 +320,10 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  const worldRows=session.worldEvents??[];
  const worldArchive=kv.backend==="google-docs"&&worldRows.length>=220?worldRows.slice(0,128):[];
  const workingSession=worldArchive.length?{...session,worldEvents:worldRows.slice(worldArchive.length)}:session;
- const planned=planLabEventArchive(workingSession);
+ const memoryPlan=kv.backend==="google-docs"&&!isMigration&&!isRollback?
+  planNpcMemoryWindow(workingSession,eventMemoryRefs(event)):undefined;
+ if(memoryPlan)await recallOwnedMemoryRefs(kv,memoryPlan.working,pack,eventMemoryRefs(event));
+ const planned=planLabEventArchive(memoryPlan?.working??workingSession);
  // Historical proof is resolved from the immutable campaign journal, never
  // from caller-supplied evidence or only from the bounded active event window.
  let historicProof:LabSession["events"][number]|undefined;
@@ -341,13 +354,37 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  const mechanical=kv.backend==="google-docs"&&!isMigration&&!isRollback?
    resolveLabMechanicalActions(pack,planned.working,event):undefined;
  if(event.engineActions&&!mechanical)throw Error("LAB_ENGINE_ACTION_BACKEND_REQUIRED");
- const auto=kv.backend==="google-docs"&&config.rpgLabAutonomous&&!isMigration&&!isRollback?
-   planAutonomousTurn(pack,planned.working,mechanical?.event??event):undefined;
+ const continuous=kv.backend==="google-docs"&&!isMigration&&!isRollback?
+   resolveLabContinuousProcesses(pack,planned.working,mechanical?.event??event,!!mechanical?.receipt.length):undefined;
+ const autoInput=continuous?.event??mechanical?.event??event;
+ const knownOrigins=new Set(memoryPlan?.rows.map(r=>r.npcId+"|"+memoryOrigin(r.memory))??[]);
+ let auto=kv.backend==="google-docs"&&config.rpgLabAutonomous&&!isMigration&&!isRollback?
+   planAutonomousTurn(pack,planned.working,autoInput,knownOrigins):undefined;
+ // Archive queries are bounded by proposed relays, not every NPC pair.
+ // A listener never receives the same old report just because its active
+ // recollection was rotated out of the window.
+ for(let i=0;auto?.receipt.relays.length;i++){
+  let duplicate=false;
+  for(const r of auto.receipt.relays){
+   const mem=planned.working.npcs[r.speakerNpcId].memories.find(m=>m.sourceRef===r.sourceMemoryRef)!;
+   const origin=memoryOrigin(mem);
+   if(await knownArchivedOrigin(kv,planned.working,r.listenerNpcId,origin)){
+    knownOrigins.add(r.listenerNpcId+"|"+origin);duplicate=true;
+   }
+  }
+  if(!duplicate)break;
+  if(i>=15){
+   // Exhausted query budget: defer rumor circulation only, preserve other rules.
+   const noRumor={...pack,autonomyRules:{...pack.autonomyRules,publicRumors:undefined}};
+   auto=planAutonomousTurn(noRumor,planned.working,autoInput,knownOrigins);auto.receipt.deferred++;break;
+  }
+  auto=planAutonomousTurn(pack,planned.working,autoInput,knownOrigins);
+ }
  if(auto?.receipt.unresolvedProjectIds.length)
   throw Error("LAB_AUTONOMY_PROJECT_NEEDS_RESOLUTION:"+auto.receipt.unresolvedProjectIds.join(","));
- const resolved=auto?.event??mechanical?.event??event;
+ const resolved=auto?.event??continuous?.event??mechanical?.event??event;
  const checked=applyGuardedLabEvent(planned.working,pack,event,expectedRevision,historicProof,receipt,
-  auto?.active||mechanical?.receipt.length?{event:resolved,reviewedActors:auto?.receipt.reviewedActors??[]}:undefined);
+  auto?.active||mechanical?.receipt.length||continuous?.receipt.length?{event:resolved,reviewedActors:auto?.receipt.reviewedActors??[]}:undefined);
  const next=checked.next;
  const huntReceipt=event.playerSystem?.kind==="hunt_batch"?next.player.jinwoo?.lastHuntBatch:undefined;
  if(huntReceipt&&huntReceipt.sourceRef!==event.sourceRef)throw Error("HUNT_RECEIPT_SOURCE_MISMATCH");
@@ -359,7 +396,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   .check({key:archivedLabKey(projectId,sessionId),versionstamp:retired.versionstamp})
   .check({key:refKey,versionstamp:ref.versionstamp})
   .set(key,head)
-  .set(refKey,{revision:expectedRevision+1,event:resolved,...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical: mechanical.receipt}:{}),...(huntReceipt?{huntReceipt}:{})});
+  .set(refKey,{revision:expectedRevision+1,event:resolved,...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical: mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{}),...(huntReceipt?{huntReceipt}:{})});
  if(backupEntry)tx=tx.check({key:backupEntry.key,versionstamp:backupEntry.versionstamp})
   .set(backupEntry.key,receipt);
  if(restorePoint&&restoreEntry)tx=tx.check({key:restoreKey,versionstamp:restoreEntry.versionstamp}).set(restoreKey,restorePoint);
@@ -368,13 +405,15 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   tx=tx.set(archiveKey,planned.archive.events);
  }
  if(worldArchive.length)tx=tx.set([ROOT,"world_event_archive",projectId,sessionId,expectedRevision],worldArchive);
+ if(memoryPlan?.rows.length)await addMemoryArchiveRows(kv,tx,session,memoryPlan.rows);
+ if(memoryPlan?.decisions.length)await addDecisionArchiveRows(kv,tx,session,memoryPlan.decisions);
  const done=await tx.commit();
  if(!done.ok)throw Error("LAB_REVISION_CONFLICT");
  return {ok:true as const,revision:value.revision,projectId,sessionId,
   sourceRef:event.sourceRef,gameClock:next.gameClock,
   rememberedBy:event.observations?.map(x=>x.npcId)??[],legacySaveTouched:false as const,
   roleplayGuardRequired:checked.guardRequired,roleplayGuardVerified:checked.guardVerified,
-  ...(huntReceipt?{huntReceipt}:{}),...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical:mechanical.receipt}:{})};
+  ...(huntReceipt?{huntReceipt}:{}),...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical:mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{})};
 }
 
 /** Explicit atomic NPC promotion, with no gameplay event or save migration. */
@@ -570,12 +609,19 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
    const session=await decodeLabSessionFromKv(kv,projectId,sessionId,record.value,pack);
    const ids=url.searchParams.get("npcIds");
    const perNpc=url.searchParams.get("maxPerNpc");
-   const view=reviewLabSessionMemory(pack,session,{
-    ...(ids?{npcIds:ids.split(",").filter(Boolean)}:{}),
+   const requestedIds=ids?ids.split(",").filter(Boolean):Object.keys(session.npcs).slice(0,12);
+   const request={
+    npcIds:requestedIds,
     ...(perNpc?{maxPerNpc:Number(perNpc)}:{}),
     includePrivate:url.searchParams.get("includePrivate")==="true",
     query:url.searchParams.get("query")??"",
-   });
+   };
+   // Validate request before touching any history and preserve NPC privacy.
+   let view=reviewLabSessionMemory(pack,session,request);
+   if(kv.backend==="google-docs"){
+    const archived=await readArchivedNpcMemories(kv,session,requestedIds);
+    view=reviewLabSessionMemory(pack,session,request,archived);
+   }
    return reply({...view,packRevision:storedPack.value.revision,
     sessionRevision:record.value.revision,legacySaveTouched:false});
   }

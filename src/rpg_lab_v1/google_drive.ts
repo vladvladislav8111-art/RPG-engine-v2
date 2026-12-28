@@ -21,17 +21,34 @@ async function access(url:string):Promise<Response>{
  if(!response.ok)throw Error("LAB_GOOGLE_HTTP_"+response.status);
  return response;
 }
-async function readBoundedText(response:Response,max=MAX_CONTENT):Promise<string>{
- const bytes:number[]=[];const reader=response.body?.getReader();
+/** Structured inputs fail on overflow; long prose is supplemental, never
+ * converted silently into pack facts. Keep both start and newest tail. */
+export async function readDriveSourceText(response:Response,prose:boolean){
+ const max=prose?4_000_000:MAX_CONTENT,window=42_000;
+ const reader=response.body?.getReader();
  if(!reader)throw Error("LAB_GOOGLE_EMPTY_BODY");
+ const decoder=new TextDecoder("utf-8",{fatal:true});let bytes=0,chars=0,head="",tail="",whole="";
+ const add=(part:string)=>{
+  chars+=part.length;
+  if(!prose){whole+=part;return;}
+  if(head.length<window)head+=part.slice(0,window-head.length);
+  tail=(tail+part).slice(-window);
+  if(chars<=window*2)whole+=part;else whole="";
+ };
  try{
   while(true){
-   const value=await reader.read();if(value.done)break;
-   if(bytes.length+value.value.length>max)throw Error("LAB_GOOGLE_TEXT_LIMIT");
-   bytes.push(...value.value);
+   const {done,value}=await reader.read();if(done)break;
+   bytes+=value.byteLength;
+   if(bytes>max){await reader.cancel();throw Error("LAB_GOOGLE_TEXT_LIMIT");}
+   add(decoder.decode(value,{stream:true}));
   }
+  add(decoder.decode());
  }finally{reader.releaseLock();}
- return new TextDecoder("utf-8",{fatal:true}).decode(new Uint8Array(bytes));
+ if(!prose||chars<=window*2)return {text:whole,sourceChars:chars,abridged:false};
+ // Do not split UTF-16 surrogate pairs.
+ if(/[\uD800-\uDBFF]$/.test(head))head=head.slice(0,-1);
+ if(/^[\uDC00-\uDFFF]/.test(tail))tail=tail.slice(1);
+ return {text:head+"\n[... source abridged; full text remains in Google Drive ...]\n"+tail,sourceChars:chars,abridged:true};
 }
 export async function verifyDriveFolder(folderId:string):Promise<GoogleFileMeta>{
  const id=validateGoogleId(folderId);
@@ -83,12 +100,14 @@ export async function downloadDriveText(file:GoogleFileMeta):Promise<DriveFileTe
  const type=file.mimeType;
  const supported=type===DOC||type===SHEET||TEXT_MIME.has(type);
  if(!supported)return null;
- if(file.size&&Number(file.size)>MAX_CONTENT)throw Error("LAB_GOOGLE_TEXT_LIMIT");
+ const prose=type===DOC&&!/\.json$/i.test(file.name)||["text/plain","text/markdown"].includes(type)&&!/\.(json|csv)$/i.test(file.name);
+ if(file.size&&Number(file.size)>(prose?4_000_000:MAX_CONTENT))throw Error("LAB_GOOGLE_TEXT_LIMIT");
  const suffix=type===DOC?
   "/export?mimeType="+encodeURIComponent("text/plain"):
   type===SHEET?"/export?mimeType="+encodeURIComponent("text/csv"):
   "?alt=media";
  const result=await access("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+suffix);
- const text=await readBoundedText(result);
- return {id,name:file.name,mimeType:type,modifiedTime:file.modifiedTime??"",text};
+ const source=await readDriveSourceText(result,prose);
+ return {id,name:file.name,mimeType:type,modifiedTime:file.modifiedTime??"",...source};
 }
+

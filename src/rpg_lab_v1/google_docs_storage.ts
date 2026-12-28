@@ -16,7 +16,44 @@ type Key=(string|number)[];
 type Wire=null|boolean|string|number|{t:"undefined"}|{t:"bytes";v:string}|
  {t:"array";v:Wire[]}|{t:"object";v:[string,Wire][]};
 type Row={key:Key;stamp:string;value:Wire};
-type Image={schema:typeof MAGIC;projectId:string;generation:number;lastTx:string;rows:Row[]};
+type ArchivePointer={slot:number;digest:string;bloom:string;count:number;kinds:string[]};
+type Image={schema:typeof MAGIC;projectId:string;generation:number;lastTx:string;rows:Row[];archives?:ArchivePointer[]};
+const ARCHIVE_MAGIC="RPG_LAB_ARCHIVE_V1", ARCHIVE_KINDS=new Set(["event_refs","event_archive","world_event_archive","npc_memory_archive","npc_memory_origin","npc_decision_archive"]);
+const ARCHIVE_BATCH=256, ARCHIVE_TRIGGER=512, BLOOM_BYTES=1024;
+const archival=(key:readonly unknown[])=>ARCHIVE_KINDS.has(String(key[1]));
+const clean=(s:string)=>s.endsWith("\n")?s.slice(0,-1):s;
+export function emptyLabArchiveDocument(projectId:string,slot:number){
+ if(!ID.test(projectId)||!Number.isInteger(slot)||slot<0||slot>=128)throw Error("LAB_DOCS_ARCHIVE_SLOT_INVALID");
+ return ARCHIVE_MAGIC+" "+projectId+" "+slot+"\nEMPTY";
+}
+function bloomPositions(key:readonly unknown[]){
+ // Four independent positions derived from SHA-256, with no false negatives.
+ return crypto.subtle.digest("SHA-256",new TextEncoder().encode(textKey(key))).then(b=>{
+  const d=new DataView(b);return Array.from({length:4},(_,i)=>d.getUint32(i*4)%(BLOOM_BYTES*8));
+ });
+}
+async function bloomFor(rows:Row[]){
+ const bits=new Uint8Array(BLOOM_BYTES);
+ for(const row of rows)for(const bit of await bloomPositions(row.key))bits[bit>>3]|=1<<(bit&7);
+ return Buffer.from(bits).toString("base64");
+}
+async function mayContain(pointer:ArchivePointer,key:readonly unknown[]){
+ if(!pointer.kinds.includes(String(key[1])))return false;
+ const bits=Buffer.from(pointer.bloom,"base64");
+ return (await bloomPositions(key)).every(bit=>(bits[bit>>3]&(1<<(bit&7)))!==0);
+}
+function validatePointers(pointers:ArchivePointer[]|undefined){
+ if(pointers===undefined)return;
+ if(!Array.isArray(pointers)||pointers.length>128)throw Error("LAB_DOCS_ARCHIVE_INDEX_INVALID");
+ const seen=new Set<number>();
+ for(const p of pointers){
+  if(!p||!Number.isInteger(p.slot)||p.slot<0||p.slot>=128||seen.has(p.slot)||
+   !/^[a-f0-9]{64}$/.test(p.digest)||typeof p.bloom!=="string"||
+   Buffer.from(p.bloom,"base64").length!==BLOOM_BYTES||!Number.isInteger(p.count)||p.count<1||p.count>ARCHIVE_BATCH||
+   !Array.isArray(p.kinds)||!p.kinds.length||p.kinds.some(k=>!ARCHIVE_KINDS.has(k)))throw Error("LAB_DOCS_ARCHIVE_INDEX_INVALID");
+  seen.add(p.slot);
+ }
+}
 type Loaded={image:Image;revision:string;endIndex:number;tabId?:string};
 export type DocsRead={text:string;revision:string;endIndex:number;tabId?:string};
 export interface DocsTransport {
@@ -24,6 +61,7 @@ export interface DocsTransport {
  replace(documentId:string,base:DocsRead,text:string):Promise<void>;
 }
 export class DocsConflict extends Error {}
+export class DocsRateLimited extends Error {}
 const textKey=(key:readonly unknown[])=>JSON.stringify(key);
 function keyProject(key:readonly unknown[]):string{
  if(key.length<3||key[0]!==ROOT||typeof key[1]!=="string"||
@@ -90,6 +128,7 @@ async function decode(text:string,projectId:string):Promise<Image>{
  if(image.schema!==MAGIC||image.projectId!==projectId||!Number.isSafeInteger(image.generation)||
    image.generation<1||typeof image.lastTx!=="string"||!Array.isArray(image.rows))
   throw Error("LAB_DOCS_IMAGE_INVALID");
+ validatePointers(image.archives);
  const keys=new Set<string>();
  for(const row of image.rows){
   if(!Array.isArray(row.key)||keyProject(row.key)!==projectId||
@@ -108,6 +147,16 @@ export function parseLabDocsMap(raw:string):Record<string,string>{
   throw Error("LAB_DOCS_MAPPING_INVALID");
  return Object.assign(Object.create(null),rows);
 }
+export function parseLabDocsArchiveMap(raw:string,mapping:Record<string,string>):Record<string,string[]>{
+ const parsed=JSON.parse(raw||"{}") as Record<string,string[]>;
+ if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("LAB_DOCS_ARCHIVE_MAPPING_INVALID");
+ const used=new Set(Object.values(mapping));
+ for(const [project,docs] of Object.entries(parsed)){
+  if(!Object.hasOwn(mapping,project)||!Array.isArray(docs)||docs.length>128)throw Error("LAB_DOCS_ARCHIVE_MAPPING_INVALID");
+  for(const doc of docs){if(typeof doc!=="string"||!DOC_ID.test(doc)||used.has(doc))throw Error("LAB_DOCS_ARCHIVE_MAPPING_INVALID");used.add(doc);}
+ }
+ return Object.assign(Object.create(null),parsed);
+}
 const scope=new AsyncLocalStorage<Map<string,Promise<Loaded>>>();
 export function withLabDocsScope<T>(work:()=>T):T{
  return scope.getStore()?work():scope.run(new Map(),work);
@@ -117,8 +166,10 @@ type Mutation={key:Deno.KvKey;value?:unknown;remove?:boolean};
 export class GoogleDocsLabStorage implements LabStorage {
  readonly backend="google-docs" as const;
  readonly mapping:Record<string,string>;
- constructor(mapping:Record<string,string>,private transport:DocsTransport,private writable=true){
+ private archiveMapping:Record<string,string[]>;
+ constructor(mapping:Record<string,string>,private transport:DocsTransport,private writable=true,archives:Record<string,string[]>={}){
   this.mapping=parseLabDocsMap(JSON.stringify(mapping));
+  this.archiveMapping=parseLabDocsArchiveMap(JSON.stringify(archives),this.mapping);
  }
  private doc(projectId:string){
   const doc=this.mapping[projectId];
@@ -137,11 +188,43 @@ export class GoogleDocsLabStorage implements LabStorage {
  private invalidate(projectId:string){scope.getStore()?.delete(this.doc(projectId));}
  async assertEmptyProject(projectId:string){
   const loaded=await this.load(projectId,true);
-  if(loaded.image.rows.length)throw Error("BACKUP_DOCS_TARGET_NOT_EMPTY");
+  if(loaded.image.rows.length||loaded.image.archives?.length)throw Error("BACKUP_DOCS_TARGET_NOT_EMPTY");
+ }
+ private archiveDoc(projectId:string,slot:number){
+  const doc=this.archiveMapping[projectId]?.[slot];
+  if(!doc)throw Error("LAB_DOCS_ARCHIVE_SLOT_NOT_CONFIGURED");
+  return doc;
+ }
+ private async loadArchive(projectId:string,pointer:ArchivePointer):Promise<Row[]>{
+  const doc=this.archiveDoc(projectId,pointer.slot),cache=scope.getStore(),key="archive:"+doc+":"+pointer.digest;
+  let p=cache?.get(key);
+  if(!p){
+   p=this.transport.read(doc).then(async r=>{
+    const value=clean(r.text),header=ARCHIVE_MAGIC+" "+projectId+" "+pointer.slot+"\n";
+    if(!value.startsWith(header)||await hash(Buffer.from(value))!==pointer.digest)throw Error("LAB_DOCS_ARCHIVE_INTEGRITY");
+    const image=await decode(MAGIC+" "+projectId+"\n"+value.slice(header.length),projectId);
+    if(image.archives?.length||image.rows.length!==pointer.count||image.rows.some(row=>!archival(row.key))||
+       await bloomFor(image.rows)!==pointer.bloom||
+       JSON.stringify([...new Set(image.rows.map(row=>String(row.key[1])))].sort())!==JSON.stringify(pointer.kinds))
+     throw Error("LAB_DOCS_ARCHIVE_INTEGRITY");
+    return {image,revision:r.revision,endIndex:r.endIndex};
+   });
+   cache?.set(key,p);
+  }
+  try{return (await p).image.rows;}catch(e){cache?.delete(key);throw e;}
+ }
+ private async archivedRow(image:Image,key:Deno.KvKey){
+  if(!archival(key))return undefined;
+  for(const pointer of image.archives??[]){
+   if(!await mayContain(pointer,key))continue;
+   const row=(await this.loadArchive(image.projectId,pointer)).find(r=>textKey(r.key)===textKey(key));
+   if(row)return row;
+  }
+  return undefined;
  }
  async get<T=unknown>(key:Deno.KvKey):Promise<Deno.KvEntryMaybe<T>>{
   const loaded=await this.load(keyProject(key));
-  const row=loaded.image.rows.find(r=>textKey(r.key)===textKey(key));
+  const row=loaded.image.rows.find(r=>textKey(r.key)===textKey(key))??await this.archivedRow(loaded.image,key);
   return row?{key,value:unwire(row.value) as T,versionstamp:row.stamp}:{key,value:null,versionstamp:null};
  }
  async *list<T=unknown>(selector:{prefix:Deno.KvKey},options:{limit?:number}={}){
@@ -151,7 +234,12 @@ export class GoogleDocsLabStorage implements LabStorage {
   const matches:Row[]=[];
   for(const id of projectIds){
    const image=(await this.load(id)).image;
-   matches.push(...image.rows.filter(r=>prefix.every((v,i)=>r.key[i]===v)));
+   const accept=(r:Row)=>prefix.every((v,i)=>r.key[i]===v);
+   matches.push(...image.rows.filter(accept));
+   for(const p of image.archives??[]){
+    if(prefix.length>=2&&!p.kinds.includes(String(prefix[1])))continue;
+    matches.push(...(await this.loadArchive(id,p)).filter(accept));
+   }
   }
   matches.sort((a,b)=>textKey(a.key).localeCompare(textKey(b.key)));
   for(const r of matches.slice(0,options.limit??matches.length))
@@ -172,6 +260,54 @@ export class GoogleDocsLabStorage implements LabStorage {
   };
   return tx;
  }
+ // Copy history to a verified, write-once document BEFORE publishing its
+ // pointer in the single head CAS. An orphan is not visible, and is never
+ // overwritten. A concurrent writer can win the head CAS only once.
+ private async publishArchive(image:Image,rows:Row[]):Promise<ArchivePointer>{
+  const projectId=image.projectId,configured=this.archiveMapping[projectId]??[];
+  const payload=await encode({schema:MAGIC,projectId,generation:1,lastTx:"archive",rows});
+  const body=payload.slice((MAGIC+" "+projectId+"\n").length);
+  const used=new Set((image.archives??[]).map(p=>p.slot));
+  for(let slot=0;slot<configured.length;slot++){
+   if(used.has(slot))continue;
+   const doc=configured[slot],value=ARCHIVE_MAGIC+" "+projectId+" "+slot+"\n"+body;
+   if(value.length>MAX_DOC)throw Error("LAB_DOCS_CAPACITY_REACHED");
+   const before=await this.transport.read(doc);
+   if(clean(before.text)!==value){
+    if(clean(before.text)!==emptyLabArchiveDocument(projectId,slot))continue;
+    try{await this.transport.replace(doc,before,value);}
+    catch(e){
+     const read=await this.transport.read(doc);
+     if(clean(read.text)!==value){if(e instanceof DocsConflict)continue;throw Error("LAB_DOCS_ARCHIVE_WRITE_UNCERTAIN");}
+    }
+   }
+   const pointer={slot,digest:await hash(Buffer.from(value)),bloom:await bloomFor(rows),count:rows.length,
+    kinds:[...new Set(rows.map(r=>String(r.key[1])))].sort()};
+   await this.loadArchive(projectId,pointer);
+   return pointer;
+  }
+  throw Error("LAB_DOCS_ARCHIVE_SLOTS_EXHAUSTED");
+ }
+ private async rotate(image:Image):Promise<string>{
+  if(!this.archiveMapping[image.projectId]?.length)return encode(image);
+  for(;;){
+   let text:string|undefined;
+   try{text=await encode(image);}catch(e){if(!(e instanceof Error)||e.message!=="LAB_DOCS_CAPACITY_REACHED")throw e;}
+   const candidates=image.rows.filter(r=>archival(r.key));
+   if(text&&candidates.length<ARCHIVE_TRIGGER&&text.length<MAX_DOC*0.8)return text;
+   if(!candidates.length){if(text)return text;throw Error("LAB_DOCS_CAPACITY_REACHED");}
+   // A large event may require a smaller shard. No head changes on failure.
+   let batch=candidates.slice(0,ARCHIVE_BATCH);
+   for(;;){
+    try{await encode({schema:MAGIC,projectId:image.projectId,generation:1,lastTx:"archive",rows:batch});break;}
+    catch(e){if(!(e instanceof Error)||e.message!=="LAB_DOCS_CAPACITY_REACHED"||batch.length===1)throw e;batch=batch.slice(0,Math.ceil(batch.length/2));}
+   }
+   const pointer=await this.publishArchive(image,batch);
+   image.archives=[...(image.archives??[]),pointer];
+   const moved=new Set(batch.map(row=>textKey(row.key)));
+   image.rows=image.rows.filter(row=>!moved.has(textKey(row.key)));
+  }
+ }
  private async commit(checks:Check[],mutations:Mutation[]):Promise<Deno.KvCommitResult|Deno.KvCommitError>{
   if(!this.writable)throw Error("LAB_DOCS_WRITES_DISABLED");
   const projects=new Set([...checks,...mutations].map(x=>keyProject(x.key)));
@@ -179,18 +315,21 @@ export class GoogleDocsLabStorage implements LabStorage {
   const projectId=[...projects][0],doc=this.doc(projectId);
   const base=await this.load(projectId);
   const rows=new Map(base.image.rows.map(r=>[textKey(r.key),r]));
-  if(checks.some(c=>(rows.get(textKey(c.key))?.stamp??null)!==c.versionstamp)){
-   this.invalidate(projectId);return {ok:false};
+  for(const c of checks){
+   const row=rows.get(textKey(c.key))??await this.archivedRow(base.image,c.key);
+   if((row?.stamp??null)!==c.versionstamp){this.invalidate(projectId);return {ok:false};}
   }
   const stamp=crypto.randomUUID();
   for(const m of mutations){
    const k=textKey(m.key);
+   if(archival(m.key)&&await this.archivedRow(base.image,m.key))throw Error("LAB_DOCS_ARCHIVE_IMMUTABLE");
    if(m.remove)rows.delete(k);
    else rows.set(k,{key:[...m.key] as Key,stamp,value:wire(m.value)});
   }
   const image:Image={schema:MAGIC,projectId,generation:base.image.generation+1,
-   lastTx:stamp,rows:[...rows.values()].sort((a,b)=>textKey(a.key).localeCompare(textKey(b.key)))};
-  const text=await encode(image);
+   lastTx:stamp,rows:[...rows.values()].sort((a,b)=>textKey(a.key).localeCompare(textKey(b.key))),
+   ...(base.image.archives?{archives:[...base.image.archives]}:{})};
+  const text=await this.rotate(image);
   try{
    await this.transport.replace(doc,{text:"",revision:base.revision,endIndex:base.endIndex,tabId:base.tabId},text);
   }catch(e){
@@ -200,7 +339,10 @@ export class GoogleDocsLabStorage implements LabStorage {
    // Confirm exact tx before returning success. Never replay a possibly applied write.
    let read:Loaded;
    try{read=await this.load(projectId,true);}catch{throw Error("LAB_DOCS_COMMIT_UNCERTAIN");}
-   if(read.image.lastTx!==stamp)throw Error("LAB_DOCS_COMMIT_UNCERTAIN");
+   if(read.image.lastTx!==stamp){
+    if(e instanceof DocsRateLimited&&read.revision===base.revision)throw Error("LAB_DOCS_RATE_LIMIT_RETRY_AFTER_READ");
+    throw Error("LAB_DOCS_COMMIT_UNCERTAIN");
+   }
    return {ok:true,versionstamp:stamp};
   }
   this.invalidate(projectId);
@@ -211,7 +353,8 @@ export class GoogleDocsLabStorage implements LabStorage {
 
 /** Fixed Google Docs API host; caller cannot direct auth to arbitrary URLs. */
 export class GoogleDocsApiTransport implements DocsTransport {
- constructor(private token:()=>Promise<string>,private fetcher:typeof fetch=fetch){}
+ constructor(private token:()=>Promise<string>,private fetcher:typeof fetch=fetch,
+  private wait:(ms:number)=>Promise<void>=ms=>new Promise(resolve=>setTimeout(resolve,ms))){}
  private async request(id:string,suffix:string,init:RequestInit={}){
   if(!DOC_ID.test(id))throw Error("LAB_DOCS_BAD_DOCUMENT_ID");
   return await this.fetcher("https://docs.googleapis.com/v1/documents/"+encodeURIComponent(id)+suffix,{
@@ -219,7 +362,17 @@ export class GoogleDocsApiTransport implements DocsTransport {
   });
  }
  async read(id:string):Promise<DocsRead>{
-  const r=await this.request(id,"?includeTabsContent=true");
+  let r=await this.request(id,"?includeTabsContent=true");
+  // Retry only reads. Writes are never automatically replayed on uncertain
+  // outcomes. Limit latency even when a shared Google quota is exhausted.
+  for(let attempt=0;attempt<2&&[429,502,503,504].includes(r.status);attempt++){
+   const seconds=Number(r.headers.get("Retry-After")??"");
+   const delay=Math.max(500*(2**attempt),Number.isFinite(seconds)?seconds*1000:0);
+   if(delay>5000)break;
+   await r.body?.cancel();
+   await this.wait(delay);
+   r=await this.request(id,"?includeTabsContent=true");
+  }
   if(!r.ok)throw Error("LAB_DOCS_READ_HTTP_"+r.status);
   const d=await r.json() as {revisionId?:string;documentId?:string;tabs?:{
    tabProperties?:{tabId?:string};childTabs?:unknown[];documentTab?:{body?:{content?:{
@@ -251,6 +404,7 @@ export class GoogleDocsApiTransport implements DocsTransport {
    writeControl:{requiredRevisionId:base.revision},requests,
   })});
   if(r.ok)return;
+  if(r.status===429)throw new DocsRateLimited("LAB_DOCS_RATE_LIMIT");
   // Docs commonly returns 400 for stale requiredRevisionId; distinguish it
   // from malformed requests by reading the current revision, not error text.
   if(r.status===400||r.status===409||r.status===412){

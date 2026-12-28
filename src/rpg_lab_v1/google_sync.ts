@@ -8,6 +8,7 @@ import {encodeLabPack,decodeLabPack,type LabStored} from "./storage_codec.ts";
 import {mergeGoogleProjectSources,type DriveSourceNote,type DriveFileText} from "./google_merge.ts";
 import {verifyDriveFolder,listDriveProjectFiles,downloadDriveText,type GoogleFileMeta} from "./google_drive.ts";
 const ROOT="rpg-lab-v1";
+const docsChecked=new Map<string,number>();
 const PROJECT=/^[A-Za-z0-9_-]{3,64}$/;
 const projectKey=(id:string)=>[ROOT,"projects",id];
 const bindingKey=(id:string)=>[ROOT,"google_bindings",id];
@@ -25,7 +26,12 @@ async function downloadAll(files:readonly GoogleFileMeta[]):Promise<{texts:Drive
  const texts:DriveFileText[]=[],skipped:string[]=[];
  // Bounded concurrency protects Google quotas and Deno response time.
  for(let pos=0;pos<files.length;pos+=5){
-  const rows=await Promise.all(files.slice(pos,pos+5).map(file=>downloadDriveText(file)));
+  const rows=await Promise.all(files.slice(pos,pos+5).map(async file=>{
+   try{return await downloadDriveText(file);}catch(e){
+    if(e instanceof Error&&e.message==="LAB_GOOGLE_TEXT_LIMIT"&&file.mimeType==="application/vnd.google-apps.document"&&!/\.json$/i.test(file.name))return null;
+    throw e;
+   }
+  }));
   rows.forEach((r,i)=>{if(r)texts.push(r);else skipped.push(files[pos+i].name);});
  }
  return {texts,skipped};
@@ -74,6 +80,7 @@ export async function syncGoogleProject(kv:LabStorage,projectId:string,expectedR
  const files=await listDriveProjectFiles(binding.folderId);
  const nextSignature=signature(files);
  if(binding.signature===nextSignature){
+  if(kv.backend==="google-docs"){docsChecked.set(projectId,Date.now());return {projectId,changed:false,revision:packEntry.value.revision,checked:true,legacySaveTouched:false};}
   const checked={...binding,lastCheckedAt:Date.now()};
   const done=await kv.atomic().check({key:bindingKey(projectId),versionstamp:bindingEntry.versionstamp})
    .set(bindingKey(projectId),checked).commit();
@@ -101,7 +108,7 @@ export async function autoSyncGoogleProject(kv:LabStorage,projectId:string):Prom
  valid(projectId);
  const binding=await kv.get<GoogleProjectBinding>(bindingKey(projectId));
  if(!binding.value?.autoSync)return;
- if(Date.now()-binding.value.lastCheckedAt<120000)return;
+ if(Date.now()-Math.max(binding.value.lastCheckedAt,kv.backend==="google-docs"?docsChecked.get(projectId)??0:0)<120000)return;
  await syncGoogleProject(kv,projectId);
 }
 export async function getGoogleProjectStatus(kv:LabStorage,projectId:string){

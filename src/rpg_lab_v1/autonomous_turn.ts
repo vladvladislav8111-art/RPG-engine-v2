@@ -1,3 +1,5 @@
+import {memoryOrigin} from "./npc_memory_archive.ts";
+import {elapsedLabMs} from "./game_clock.ts";
 /** Deterministic offscreen work integrated into the SAME confirmed turn.
  * Configured rules authorize actual offscreen behavior. Unsupported outcomes
  * remain unresolved rather than being invented by the narrator or scheduler.
@@ -60,19 +62,21 @@ export function validateAutonomyRules(r:LabAutonomyRules,pack:LabPack){
 type AutoReceipt={projectIds:string[];reactionIds:string[];scheduledIds:string[];
  relays:{speakerNpcId:string;listenerNpcId:string;sourceMemoryRef:string}[];
  unresolvedProjectIds:string[];deferred:number;reviewedActors:string[]};
-export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurnWithPlan){
+export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurnWithPlan,knownOrigins:ReadonlySet<string>=new Set()){
  const rules=pack.autonomyRules;
  const empty:AutoReceipt={projectIds:[],reactionIds:[],scheduledIds:[],relays:[],unresolvedProjectIds:[],deferred:0,reviewedActors:[]};
  if(!rules)return {event,receipt:empty,active:false};
  validateAutonomyRules(rules,pack);
- const from=narrativeMinute(session.gameClock),to=narrativeMinute(event.time);
- if(from===null||to===null||to<from)throw Error("LAB_AUTONOMY_CLOCK_INVALID");
+ const from=narrativeMinute(session.gameClock),to=narrativeMinute(event.time),elapsed=elapsedLabMs(session.gameClock,event.time);
+ if(from===null||to===null||elapsed===null||elapsed<0)throw Error("LAB_AUTONOMY_CLOCK_INVALID");
  const combined=structuredClone(event);
  const receipt=empty;
  const world=combined.worldActions??=[];
  const changes=combined.worldProjectChanges??=[];
  const decisions=combined.npcDecisionChanges??=[];
  const observations=combined.observations??=[];
+ const decisionRoom=(npcId:string)=>new Set([...Object.keys(session.npcs[npcId]?.decisions??{}),
+  ...decisions.filter(d=>d.npcId===npcId).map(d=>d.subjectId)]).size<32;
  const interactions=combined.npcInteractions??=[];
  const relays=combined.rumorRelays??=[];
  // A configured stage is an authorized state transition, not a fictional
@@ -98,32 +102,39 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
  // decision receipt. A missed budget remains eligible next turn.
  for(const rule of rules.scheduled??[]){
   const subjectId="schedule."+rule.id;
-  if(rule.minute>to||session.npcs[rule.actorId]?.decisions?.[subjectId]||
+  if(rule.minute>to||session.npcs[rule.actorId]?.decisions?.[subjectId]||session.npcs[rule.actorId]?.autonomyHistory?.includes(subjectId)||
     decisions.some(x=>x.npcId===rule.actorId&&x.subjectId===subjectId))continue;
-  if((rule.locationId&&session.npcs[rule.actorId]?.locationId!==rule.locationId)||subjectId.length>80||world.length>=12||decisions.length>=24){receipt.deferred++;continue;}
+  if((rule.locationId&&session.npcs[rule.actorId]?.locationId!==rule.locationId)||subjectId.length>80||world.length>=12||decisions.length>=24||!decisionRoom(rule.actorId)){receipt.deferred++;continue;}
   world.push({npcId:rule.actorId,action:rule.action,outcome:rule.outcome,privacy:rule.privacy,
    ...(rule.locationId?{locationId:rule.locationId}:{})});
   decisions.push({npcId:rule.actorId,subjectId,stance:"accept",reason:"Scheduled action resolved by world rule.",
    evidenceRefs:[event.sourceRef],privacy:rule.privacy==="hidden"?"private":"public"});
   receipt.scheduledIds.push(rule.id);
  }
- // Factions act through identified representatives who actually know the
- // evidence. No omniscient mass reaction or fabricated firsthand knowledge.
+ // Factions act on personally known, non-superseded evidence. A direct
+ // witnessed observation in this turn can trigger a zero-delay rule now.
+ // The ordinary reducer still validates both the observation and evidence.
+ const facts=[...Object.values(session.worldEvidence??{}),...(event.worldEvidence??[]).map(f=>({...f,sourceRef:event.sourceRef}))];
+ const obsolete=new Set(facts.flatMap(f=>f.supersedesFactId?[f.supersedesFactId]:[]));
  for(const rule of rules.reactions??[]){
-  const state=session.npcs[rule.actorId];if(!state)continue;
-  for(const fact of Object.values(session.worldEvidence??{})){
+  const state=session.npcs[rule.actorId];
+  for(const fact of facts){
+   if(obsolete.has(fact.factId))continue;
    if(fact.significance==="routine"||(rule.minimum==="transformative"&&fact.significance!=="transformative"))continue;
    if(!rule.terms.some(t=>(fact.statement+" "+fact.scope).toLowerCase().includes(t.toLowerCase())))continue;
-   const memory=state.memories.find(m=>m.sourceRef===fact.sourceRef||m.relayedSourceRef===fact.sourceRef||m.originSourceRef===fact.sourceRef);
+   const witness=fact.sourceRef===event.sourceRef&&fact.observedBy.includes(rule.actorId)&&event.knownBy.includes(rule.actorId)?
+    (event.observations??[]).find(o=>o.npcId===rule.actorId&&["seen","heard","experienced"].includes(o.channel)):undefined;
+   const memory=state?.memories.find(m=>m.sourceRef===fact.sourceRef||m.relayedSourceRef===fact.sourceRef||m.originSourceRef===fact.sourceRef)??
+    (witness?{sourceRef:event.sourceRef,learnedAt:witness.learnedAt,confidence:witness.confidence,perceivedFact:witness.perceivedFact,summary:witness.perceivedFact}:undefined);
    if(!memory||memory.confidence==="disproved"||memory.confidence==="doubted"||
      !rule.terms.some(t=>(memory.perceivedFact??memory.summary).toLowerCase().includes(t.toLowerCase())))continue;
-   const learned=narrativeMinute(memory.learnedAt);
-   if(learned===null||learned+rule.delayMinutes>to)continue;
+   const learned=elapsedLabMs(memory.learnedAt,event.time);
+   if(learned===null||learned<rule.delayMinutes*60000)continue;
    const subjectId=("reaction."+rule.id+"."+fact.factId).slice(0,80);
    // Refuse ambiguous truncation rather than alias two different discoveries.
    if(subjectId!=="reaction."+rule.id+"."+fact.factId){receipt.deferred++;continue;}
-   if(state.decisions?.[subjectId]||decisions.some(x=>x.npcId===rule.actorId&&x.subjectId===subjectId))continue;
-   if(world.length>=12||decisions.length>=24){receipt.deferred++;continue;}
+   if(state?.decisions?.[subjectId]||state?.autonomyHistory?.includes(subjectId)||decisions.some(x=>x.npcId===rule.actorId&&x.subjectId===subjectId))continue;
+   if(world.length>=12||decisions.length>=24||!decisionRoom(rule.actorId)){receipt.deferred++;continue;}
    world.push({npcId:rule.actorId,action:rule.action,outcome:rule.outcome,privacy:"hidden"});
    decisions.push({npcId:rule.actorId,subjectId,stance:rule.stance,
     reason:"Source-linked response to personally known evidence.",evidenceRefs:[memory.sourceRef],privacy:"private"});
@@ -132,7 +143,7 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
  }
  // Public news: one hop, same confirmed location, elapsed delay, no
  // private leaks; use actual relay and observation validators.
- if(rules.publicRumors&&to>from){
+ if(rules.publicRumors&&elapsed>0){
   const cfg=rules.publicRumors;
   for(const [speakerId,speaker] of Object.entries(session.npcs)){
    if(receipt.relays.length>=cfg.maxPerTurn)break;
@@ -144,7 +155,8 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
       interactions.length>=12||observations.length>=32||relays.length>=12)continue;
     const source=speaker.memories.find(m=>m.privacy==="public"&&["important","life_defining"].includes(m.salience??"")&&
      m.confidence!=="disproved"&&m.confidence!=="doubted"&&
-     narrativeMinute(m.learnedAt)!==null&&narrativeMinute(m.learnedAt)!+cfg.delayMinutes<=to&&
+     (elapsedLabMs(m.learnedAt,event.time)??-1)>=cfg.delayMinutes*60000&&
+     !knownOrigins.has(listenerId+"|"+memoryOrigin(m))&&
      !listener.memories.some(o=>o.sourceRef===m.sourceRef||o.relayedSourceRef===m.sourceRef||(m.originSourceRef!==undefined&&o.originSourceRef===m.originSourceRef)||
        (o.perceivedFact??o.summary)===(m.perceivedFact??m.summary)));
     if(!source)continue;
@@ -167,6 +179,7 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
  if(relays.length)combined.rumorRelays=relays;
  // Every actor is evaluated against configured schedules/rules, irrespective
  // of the protagonist's current scene. Undefined rules never imply an act.
- receipt.reviewedActors=Object.keys(pack.npcProfiles).sort();
+ receipt.reviewedActors=[...new Set([...(rules.scheduled??[]).map(r=>r.actorId),
+  ...(rules.reactions??[]).map(r=>r.actorId),...receipt.projectIds.map(id=>session.worldProjects![id].ownerNpcId)])].sort();
  return {event:combined,receipt,active:true};
 }

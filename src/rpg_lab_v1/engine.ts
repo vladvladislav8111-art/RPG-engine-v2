@@ -1,3 +1,4 @@
+import {validateLabContinuousRules,type LabContinuousRule} from "./continuous_process.ts";
 import {validateLabActionRules,type LabActionRule} from "./mechanical_actions.ts";
 import {validateAutonomyRules,type LabAutonomyRules} from "./autonomous_turn.ts";
 /** Universal isolated multi-world RPG calculator and narrative-state review.
@@ -47,6 +48,7 @@ export type LabPack={
  encounterProfiles?:Record<string,LabEncounterProfile>;bestiary?:Record<string,LabMonster>;
  autonomyRules?:LabAutonomyRules;
  actionRules?:Record<string,LabActionRule>;
+ continuousRules?:Record<string,LabContinuousRule>;
  progression:{xpThresholdFormula?:string;thresholds?:number[]};
 };
 export type LabJob={id:string;kind:string;args:Record<string,unknown>};
@@ -209,6 +211,7 @@ export function validateLabPack(pack:LabPack):LabPack{
   pack.progression.thresholds.forEach(v=>numeric(v,1,1e12));
  }
  if(pack.actionRules!==undefined)validateLabActionRules(pack.actionRules,pack);
+ if(pack.continuousRules!==undefined)validateLabContinuousRules(pack.continuousRules,pack);
  if(pack.autonomyRules!==undefined)validateAutonomyRules(pack.autonomyRules,pack);
  return pack;
 }
