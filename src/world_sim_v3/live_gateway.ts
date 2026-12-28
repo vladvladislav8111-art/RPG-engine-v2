@@ -14,12 +14,12 @@ export async function simulateWorldV3BatchLive(req:WorldV3BatchRequest){
    (j.payload.rpgLabV1!==undefined&&typeof j.payload.rpgLabV1==="object"&&j.payload.rpgLabV1!==null&&"pack" in j.payload.rpgLabV1))))
   throw Error("LEGACY_RUNTIME_DISABLED_USE_NAMED_LAB_CAMPAIGN");
  const hydrated=await hydrateLabBridgeRequest(req,loadLabProjectFromKv,async(projectId)=>{
- const kv=await storage();
+ const kv=await storage(projectId);
  await autoSyncGoogleProject(kv,projectId);
  return await getGoogleProjectSources(kv,projectId);
 },loadLabSessionFromKv);
  if(config.legacyRuntimeDisabled)
-  return dispatchWorldV3Batch(hydrated,"LAB-DOCS");
+  return dispatchWorldV3Batch(hydrated,config.rpgLabStorage==="google-docs"||config.rpgLabRequireDocsForNew?"LAB-DOCS":"LAB-PREPARE");
  const liveBoard=Array.isArray(hydrated.jobs)&&hydrated.jobs.some(j=>j.operation==='offer_board'&&j.payload?.boardMode==='CURRENT_SOURCE_ONLY');
  const liveSkills=Array.isArray(hydrated.jobs)&&hydrated.jobs.some(j=>j.operation==='capability_check'||(j.operation==='craft_advance'&&j.payload?.taskKind!==undefined)||j.operation==='task_plan'||(j.operation==='workshop_capacity'&&j.payload?.taskPlanV1!==undefined));
  const ranges=['CONTROL!A1:D15',...(liveBoard?['OPPORTUNITIES_CURRENT!A1:W500']:[]),...(liveSkills?['COMPETENCES!A1:L100','SPECIALIZATIONS!A1:I200','CHARACTERISTICS!A1:H100','MILESTONES!A1:L200']:[])];

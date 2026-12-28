@@ -1,3 +1,4 @@
+import type {WorldRegistry} from "./world_registry_archive.ts";
 /** RPG Lab narrative evidence and continuity gate.
  *
  * This evaluates structured GM-authored scene beats using the actual saved
@@ -38,7 +39,7 @@ export type LabNarrativeReviewRequest={
  requiredMemoryRefs?:{npcId:string;sourceRef:string}[];
 };
 export function reviewLabNarration(pack:LabPack,session:LabSession,
- req:LabNarrativeReviewRequest,sessionRevision:number){
+ req:LabNarrativeReviewRequest,sessionRevision:number,registry?:WorldRegistry){
  if(!req||!Array.isArray(req.npcIds)||req.npcIds.length>8||
   !req.npcIds.every(x=>goodId(x)&&Boolean(pack.npcProfiles[x]))||
   !unique(req.npcIds)||!Number.isSafeInteger(req.expectedSessionRevision)||
@@ -106,15 +107,17 @@ export function reviewLabNarration(pack:LabPack,session:LabSession,
    throw Error("LAB_NARRATIVE_WORLD_CLAIMS_INVALID");
   for(const claim of claims){
    claimedFacts.add(beat.actorId+"|"+claim.factId);
-   const fact=session.worldEvidence?.[claim.factId];
+   const fact=session.worldEvidence?.[claim.factId]??registry?.facts[claim.factId];
    if(!fact){
     failures.push({beat:index,actorId:beat.actorId,
       code:"WORLD_EVIDENCE_NOT_SAVED",detail:claim.factId});
     continue;
    }
-   if(!memories.some(m=>m.sourceRef===fact.sourceRef||m.relayedSourceRef===fact.sourceRef))
+   if(!memories.some(m=>m.sourceRef===fact.sourceRef||m.relayedSourceRef===fact.sourceRef||m.originSourceRef===fact.sourceRef))
     failures.push({beat:index,actorId:beat.actorId,
      code:"NPC_NOT_INFORMED_OF_WORLD_EVIDENCE",detail:claim.factId});
+   if(claim.assertion==="established"&&[...Object.values(session.worldEvidence??{}),...Object.values(registry?.facts??{})].some(f=>f.supersedesFactId===fact.factId))
+    failures.push({beat:index,actorId:beat.actorId,code:"SUPERSEDED_EVIDENCE",detail:claim.factId});
    if(!permittedLabEvidenceClaim(fact,claim.assertion))
     failures.push({beat:index,actorId:beat.actorId,
      code:"UNVERIFIED_CLAIM_UPGRADED",detail:claim.factId+":"+claim.assertion});
@@ -136,7 +139,7 @@ export function reviewLabNarration(pack:LabPack,session:LabSession,
   }
   if(beat.projectId!==undefined){
    if(!goodId(beat.projectId))throw Error("LAB_NARRATIVE_PROJECT_ID_INVALID");
-   const p=session.worldProjects?.[beat.projectId];
+   const p=session.worldProjects?.[beat.projectId]??registry?.projects[beat.projectId];
    if(!p||p.ownerNpcId!==beat.actorId)
     failures.push({beat:index,actorId:beat.actorId,
      code:"NPC_NOT_PROJECT_OWNER",detail:beat.projectId});
@@ -200,3 +203,4 @@ export function reviewLabNarration(pack:LabPack,session:LabSession,
   noAutomaticCommit:true,readOnly:true,committed:false,gmOnly:true,notPlayerVisible:true,
   note:"Only structured references and stable saved decisions are checked. The GM must review the actual prose for canon tone, subtext and all unmarked factual claims."};
 }
+

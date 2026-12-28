@@ -10,6 +10,7 @@ export interface LabAtomic {
 export interface LabStorage {
  readonly backend?: "google-docs";
  assertEmptyProject?(projectId:string):Promise<void>;
+ assertEmptyArchiveSlots?(projectId:string,fromSlot:number):Promise<void>;
  get<T=unknown>(key:Deno.KvKey):Promise<Deno.KvEntryMaybe<T>>;
  set(key:Deno.KvKey,value:unknown):Promise<Deno.KvCommitResult>;
  list<T=unknown>(selector:{prefix:Deno.KvKey},options?:{

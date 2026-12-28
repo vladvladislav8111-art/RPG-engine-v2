@@ -18,7 +18,7 @@ type Wire=null|boolean|string|number|{t:"undefined"}|{t:"bytes";v:string}|
 type Row={key:Key;stamp:string;value:Wire};
 type ArchivePointer={slot:number;digest:string;bloom:string;count:number;kinds:string[]};
 type Image={schema:typeof MAGIC;projectId:string;generation:number;lastTx:string;rows:Row[];archives?:ArchivePointer[]};
-const ARCHIVE_MAGIC="RPG_LAB_ARCHIVE_V1", ARCHIVE_KINDS=new Set(["event_refs","event_archive","world_event_archive","npc_memory_archive","npc_memory_origin","npc_decision_archive"]);
+const ARCHIVE_MAGIC="RPG_LAB_ARCHIVE_V1", ARCHIVE_KINDS=new Set(["event_refs","event_archive","world_event_archive","npc_memory_archive","npc_memory_origin","npc_decision_archive","world_fact_archive","world_project_archive"]);
 const ARCHIVE_BATCH=256, ARCHIVE_TRIGGER=512, BLOOM_BYTES=1024;
 const archival=(key:readonly unknown[])=>ARCHIVE_KINDS.has(String(key[1]));
 const clean=(s:string)=>s.endsWith("\n")?s.slice(0,-1):s;
@@ -189,6 +189,13 @@ export class GoogleDocsLabStorage implements LabStorage {
  async assertEmptyProject(projectId:string){
   const loaded=await this.load(projectId,true);
   if(loaded.image.rows.length||loaded.image.archives?.length)throw Error("BACKUP_DOCS_TARGET_NOT_EMPTY");
+ }
+ async assertEmptyArchiveSlots(projectId:string,fromSlot:number){
+  const slots=this.archiveMapping[projectId]??[];
+  for(let i=fromSlot;i<slots.length;i++){
+   const loaded=await this.transport.read(slots[i]);
+   if(clean(loaded.text)!==emptyLabArchiveDocument(projectId,i))throw Error("LAB_DOCS_ARCHIVE_SLOT_NOT_EMPTY");
+  }
  }
  private archiveDoc(projectId:string,slot:number){
   const doc=this.archiveMapping[projectId]?.[slot];

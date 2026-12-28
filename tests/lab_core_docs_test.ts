@@ -425,3 +425,53 @@ Deno.test("More than 256 independent world actions survive a Docs journal rotati
  for await(const row of db.list<NonNullable<typeof loaded.worldEvents>>({prefix:["rpg-lab-v1","world_event_archive","alpha","main"]}))count+=row.value.length;
  assert.equal(count,288);assert.ok(loaded.worldEvents!.length<256);
 });
+
+Deno.test("Stage6 new Docs project: archive both registries, chronological long jump, profile policy, no secret or duplicate",async()=>{
+ const {advanceStage6Playtest,STAGE6_PROJECT}=await import("../src/rpg_lab_v1/stage6_playtest.ts");
+ const {emptyLabArchiveDocument}=await import("../src/rpg_lab_v1/google_docs_storage.ts");
+ const f=new Fake();const doc="doc-stage6-head-001";f.add(doc,STAGE6_PROJECT);
+ const slots=Array.from({length:6},(_,i)=>"doc-stage6-archive-"+i);
+ slots.forEach((id,i)=>f.docs.set(id,{text:emptyLabArchiveDocument(STAGE6_PROJECT,i),rev:1}));
+ const fresh=()=>new GoogleDocsLabStorage({[STAGE6_PROJECT]:doc},f,true,{[STAGE6_PROJECT]:slots});
+ const partial=await advanceStage6Playtest(fresh(),2);
+ assert.equal(partial.turns,2);assert.ok(partial.archivedFacts>0);assert.ok(partial.archivedProjects>0);
+ const proof=await advanceStage6Playtest(fresh(),2);
+ assert.equal(proof.passed,true);assert.equal(proof.fuel,92);assert.equal(proof.privateLeak,false);
+ assert.equal(proof.duplicateRejected,true);assert.equal(proof.terminalReuseRejected,true);assert.ok(proof.assessmentsCompleted>=2);
+ assert.ok(proof.timelineTicks>=3);assert.equal(proof.correctionVerified,true);
+});
+
+Deno.test("Stage6 control requires Docs before proof, exposes only verified append-only routes and leaves legacy untouched",async()=>{
+ const {ManagedRuntimeControl}=await import("../src/rpg_lab_v1/runtime_control.ts");
+ const {advanceStagePlaytest,STAGE_TEST_TURNS}=await import("../src/rpg_lab_v1/stage_playtest.ts");
+ const {STAGE6_PROJECT}=await import("../src/rpg_lab_v1/stage6_playtest.ts");
+ const {parseControlManifest}=await import("../src/rpg_lab_v1/runtime_control_manifest.ts");
+ const {checkpointTextHash}=await import("../src/rpg_lab_v1/checkpoint_import.ts");
+ const f=new Fake();f.add("doc-stage-001","labcore-stage");f.add("doc-stage6-head-001",STAGE6_PROJECT);f.add("doc-new-001","new-world");
+ f.add("doc-legacy-one","alpha");
+ const stage=new GoogleDocsLabStorage({"labcore-stage":"doc-stage-001"},f);
+ const target=new GoogleDocsLabStorage({[STAGE6_PROJECT]:"doc-stage6-head-001"},f);
+ const empty=new GoogleDocsLabStorage({"new-world":"doc-new-001"},f);
+ const source=new GoogleDocsLabStorage({alpha:"doc-legacy-one"},f);
+ await source.set(["rpg-lab-v1","projects","alpha"],{revision:91});
+ let manifest:import("../src/rpg_lab_v1/runtime_control_manifest.ts").ControlManifest={
+  schema:"RPG_LAB_RUNTIME_CONTROL_V1",generation:3,phase:"prepare",stage:{head:"doc-stage-001",archives:[]},
+  projects:{},archives:{},kvProjects:[],checkpoints:[],requiredNarrativeProjects:[],freezeNotBefore:null,playtest:true,
+  docsForNewCampaigns:true,stage6Playtest:true,newProjects:{[STAGE6_PROJECT]:"doc-stage6-head-001","new-world":"doc-new-001"}};
+ const pin=await checkpointTextHash(manifest.stage.head);
+ const c=new ManagedRuntimeControl({load:()=>parseControlManifest(JSON.stringify(manifest),pin),stage:()=>stage,
+  project:(_,id)=>id===STAGE6_PROJECT?target:empty,openLegacy:async()=>({db:source,close:()=>{}}),source:async()=>"",now:()=>Date.now(),writesAllowed:()=>true});
+ await c.tick();
+ for(let i=0;i<STAGE_TEST_TURNS;i+=3)await advanceStagePlaytest(stage,3);
+ await c.tick();let o=await c.overlay();
+ assert.equal(o.rpgLabRequireDocsForNew,true);assert.equal(o.runtimeControl?.newDocsReady,false);
+ assert.equal(o.rpgLabNewDocsMap,"{}");
+ await c.tick();o=await c.overlay();
+ assert.equal(o.runtimeControl?.newDocsReady,true);
+ assert.deepEqual(JSON.parse(o.rpgLabNewDocsMap!),manifest.newProjects);
+ assert.equal(o.runtimeMaintenance,false);
+ assert.equal((await empty.get(["rpg-lab-v1","projects","new-world"])).value,null);
+ assert.deepEqual((await source.get(["rpg-lab-v1","projects","alpha"])).value,{revision:91});
+ manifest={...manifest,generation:4,newProjects:{...manifest.newProjects,"new-world":"doc-replacement-001"}};
+ await c.tick();assert.equal((await c.overlay()).runtimeMaintenance,true);
+});

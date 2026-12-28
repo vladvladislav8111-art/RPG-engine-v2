@@ -4,7 +4,7 @@ export type RuntimeControlOverlay={
  runtimeMaintenance:boolean;runtimeControl:Record<string,unknown>|null;
  rpgLabStorage?:"google-docs";rpgLabDocsMap?:string;rpgLabDocsArchiveMap?:string;
  rpgLabCheckpointMap?:string;rpgLabDocsMigrationEnabled?:boolean;
- rpgLabAutonomous?:boolean;legacyRuntimeDisabled?:boolean;
+ rpgLabAutonomous?:boolean;rpgLabRequireDocsForNew?:boolean;rpgLabNewDocsMap?:string;rpgLabNewDocsArchiveMap?:string;legacyRuntimeDisabled?:boolean;
  allowWrites?:boolean;allowRawCommits?:boolean;
 };
 const scope=new AsyncLocalStorage<RuntimeControlOverlay>();

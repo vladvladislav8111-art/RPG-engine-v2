@@ -7,6 +7,7 @@ import {withRuntimeControl,type RuntimeControlOverlay} from "../runtime_control_
 import {GoogleDocsLabStorage,GoogleDocsApiTransport,withLabDocsScope} from "./google_docs_storage.ts";
 import {loadManagedManifest,activationFingerprint,type ControlManifest,type FrozenProject} from "./runtime_control_manifest.ts";
 import {advanceStagePlaytest,stagePlaytestKey,type StagePlaytestStatus} from "./stage_playtest.ts";
+import {advanceStage6Playtest,STAGE6_PROJECT,type Stage6Proof} from "./stage6_playtest.ts";
 import {proveLabDocsStorage} from "./docs_probe.ts";
 import {copyFrozenProjectToDocs} from "./project_backup.ts";
 import {importReconciledCheckpoint,verifyReconciledCheckpoint} from "./checkpoint_import.ts";
@@ -20,6 +21,18 @@ type Fence={version:string;createdAt:number};
 type Probe={version:string;verifiedAt:string;readback:true;staleCasRejected:true;cleanupVerified:true};
 type Activation={version:string;fingerprint:string;verifiedAt:string;kvProjects:number;checkpoints:number};
 type Inventory=FrozenProject[];
+type NewRoutes={projects:Record<string,string>;archives:Record<string,string[]>};
+const routeKey=key("new-docs-routes-v1"),stage6Key=key("stage6-proof");
+function checkAppendOnlyRoutes(old:NewRoutes|null,m:ControlManifest){
+ const target={projects:m.newProjects??{},archives:m.newArchives??{}};
+ for(const [id,doc] of Object.entries(old?.projects??{})){
+  if(target.projects[id]!==doc)throw Error("LAB_CONTROL_NEW_ROUTE_CANNOT_CHANGE");
+  const prior=old!.archives[id]??[],next=target.archives[id]??[];
+  if(prior.some((v,i)=>next[i]!==v))throw Error("LAB_CONTROL_NEW_ARCHIVES_APPEND_ONLY");
+ }
+ if(old&&(!m.docsForNewCampaigns||m.phase!=="prepare"))throw Error("LAB_CONTROL_NEW_ROUTE_CANNOT_DISABLE");
+ return target;
+}
 const code=(error:unknown)=>{
  const msg=error instanceof Error?error.message:"LAB_CONTROL_UNKNOWN";
  // Never expose arbitrary errors, source contents or Google credential details.
@@ -51,14 +64,14 @@ type Dependencies={load:()=>Promise<ControlManifest>;stage:(m:ControlManifest)=>
 const productionDeps:Dependencies={
  load:loadManagedManifest,
  stage:m=>new GoogleDocsLabStorage({[STAGE]:m.stage.head},new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites,{[STAGE]:m.stage.archives}),
- project:(m,id)=>new GoogleDocsLabStorage({[id]:m.projects[id]},new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites,{[id]:m.archives[id]??[]}),
+ project:(m,id)=>new GoogleDocsLabStorage({[id]:(m.projects[id]??m.newProjects?.[id])!},new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites,{[id]:m.archives[id]??m.newArchives?.[id]??[]}),
  openLegacy:async()=>{const kv=await Deno.openKv();return {db:kv,close:()=>kv.close()};},
  source:readExactCheckpointDocument,now:Date.now,writesAllowed:()=>config.allowWrites,
 };
 export class ManagedRuntimeControl{
  private cache?:{value:Promise<ControlManifest>;at:number};
  private tickActive=false;private lastError:string|null=null;
- private observed?:{at:number;manifest:ControlManifest;stage:LabStorage;probe:Probe|null;fence:Fence|null;activation:Activation|null;inventory:Inventory|null;playtest:StagePlaytestStatus|null};
+ private observed?:{at:number;manifest:ControlManifest;stage:LabStorage;probe:Probe|null;fence:Fence|null;activation:Activation|null;inventory:Inventory|null;playtest:StagePlaytestStatus|null;newRoutes:NewRoutes|null;stage6:Stage6Proof|null};
  constructor(private dep:Dependencies=productionDeps){}
  private async manifest(fresh=false){
   if(!fresh&&this.cache&&this.dep.now()-this.cache.at<5000)return await this.cache.value;
@@ -71,8 +84,8 @@ export class ManagedRuntimeControl{
   const stage=this.dep.stage(m);
   const state=await withLabDocsScope(async()=>{
    const p=await stage.get<Probe>(key("probe")),f=await stage.get<Fence>(key("fence")),
-    a=await stage.get<Activation>(key("activation")),i=await stage.get<Inventory>(key("inventory")),test=await stage.get<StagePlaytestStatus>(stagePlaytestKey);
-   return {at:this.dep.now(),manifest:m,stage,probe:p.value,fence:f.value,activation:a.value,inventory:i.value,playtest:test.value};
+    a=await stage.get<Activation>(key("activation")),i=await stage.get<Inventory>(key("inventory")),test=await stage.get<StagePlaytestStatus>(stagePlaytestKey),routes=await stage.get<NewRoutes>(routeKey),stage6=await stage.get<Stage6Proof>(stage6Key);
+   return {at:this.dep.now(),manifest:m,stage,probe:p.value,fence:f.value,activation:a.value,inventory:i.value,playtest:test.value,newRoutes:routes.value,stage6:stage6.value};
   });
   this.observed=state;return state;
  }
@@ -85,9 +98,18 @@ export class ManagedRuntimeControl{
    const ready=!!goodProbe&&(!m.playtest||state.playtest?.passed===true)&&state.fence?.version===VERSION&&
     state.activation?.version===VERSION&&state.activation.fingerprint===await activationFingerprint(m);
    const active=m.phase==="active"&&ready;
+   checkAppendOnlyRoutes(state.newRoutes,m);
+   const routes=state.newRoutes;
+   const newRequired=m.phase==="prepare"&&!!m.docsForNewCampaigns;
+   const newEnabled=newRequired&&!!goodProbe&&!!state.playtest?.passed&&!!routes&&
+    (!m.stage6Playtest||state.stage6?.passed===true);
+   if(routes&&(!goodProbe||!state.playtest?.passed))throw Error("LAB_CONTROL_NEW_ROUTE_PROOF_LOST");
+   if(state.stage6?.passed&&!m.stage6Playtest)throw Error("LAB_CONTROL_STAGE6_CANNOT_DISABLE");
+   const newOverlay=newRequired?{rpgLabRequireDocsForNew:true,rpgLabNewDocsMap:JSON.stringify(newEnabled?routes!.projects:{}),
+    rpgLabNewDocsArchiveMap:JSON.stringify(newEnabled?routes!.archives:{}),rpgLabAutonomous:newEnabled}:{};
    const report={version:VERSION,phase:m.phase,generation:m.generation,stageVerified:goodProbe,
     frozen:!!state.fence,readyToActivate:ready,activationVerified:active,inventory:state.inventory??[],lastBackgroundError:this.lastError,
-    configuredProjects:Object.keys(m.projects).sort(),requiredNarrativeProjects:m.requiredNarrativeProjects,playtest:state.playtest,retiredProjects:(m.retiredKvProjects??[]).map(k=>k.projectId)};
+    configuredProjects:Object.keys(m.projects).sort(),requiredNarrativeProjects:m.requiredNarrativeProjects,playtest:state.playtest,newDocsRequired:newRequired,newDocsReady:newEnabled,newDocsProjects:Object.keys(newEnabled?routes!.projects:{}).sort(),playtestV2:state.stage6,retiredProjects:(m.retiredKvProjects??[]).map(k=>k.projectId)};
    if(active)return {runtimeMaintenance:false,runtimeControl:report,legacyRuntimeDisabled:true,
     rpgLabStorage:"google-docs",rpgLabAutonomous:true,rpgLabDocsMigrationEnabled:false,allowRawCommits:false,
     rpgLabDocsMap:JSON.stringify(m.projects),rpgLabDocsArchiveMap:JSON.stringify(m.archives),
@@ -95,7 +117,7 @@ export class ManagedRuntimeControl{
    // A persistent fence makes rollback to writable KV impossible, even if a
    // control document is edited back to 'prepare' or a new worker starts.
    const maintenance=m.phase!=="prepare"||!!state.fence||!!state.activation;
-   return {runtimeMaintenance:maintenance,runtimeControl:report,legacyRuntimeDisabled:true,...(maintenance?{allowWrites:false,allowRawCommits:false}:{})};
+   return {runtimeMaintenance:maintenance,runtimeControl:report,legacyRuntimeDisabled:true,...newOverlay,...(maintenance?{allowWrites:false,allowRawCommits:false}:{})};
   }catch(error){
    return {runtimeMaintenance:true,runtimeControl:{version:VERSION,phase:"control_unavailable",error:code(error)},allowWrites:false,allowRawCommits:false};
   }
@@ -131,6 +153,27 @@ export class ManagedRuntimeControl{
      // Owner opt-in; actual gameplay is exclusively in the pinned stage.
      // Each invocation is bounded, can resume after a worker restart.
      if(m.playtest&&!s.playtest?.passed)await advanceStagePlaytest(stage);
+     const target=checkAppendOnlyRoutes(s.newRoutes,m);
+     if(m.docsForNewCampaigns&&s.playtest?.passed){
+      if(inventory.some(x=>Object.hasOwn(target.projects,x.projectId)))throw Error("LAB_CONTROL_NEW_ROUTE_KV_COLLISION");
+      if(JSON.stringify(target)!==JSON.stringify(s.newRoutes)){
+       for(const id of Object.keys(target.projects)){
+        const db=this.dep.project(m,id);
+        if(!db.assertEmptyProject||!db.assertEmptyArchiveSlots)throw Error("LAB_CONTROL_NEW_ROUTE_DOCS_REQUIRED");
+        if(!s.newRoutes?.projects[id])await db.assertEmptyProject(id);
+        await db.assertEmptyArchiveSlots(id,s.newRoutes?.archives[id]?.length??0);
+       }
+       const old=await stage.get<NewRoutes>(routeKey);
+       if(JSON.stringify(old.value)!==JSON.stringify(s.newRoutes))throw Error("LAB_CONTROL_NEW_ROUTE_CONFLICT");
+       if(!(await stage.atomic().check(old).set(routeKey,target).commit()).ok)throw Error("LAB_CONTROL_NEW_ROUTE_CONFLICT");
+      }
+      if(m.stage6Playtest&&!s.stage6?.passed){
+       const proof=await advanceStage6Playtest(this.dep.project(m,STAGE6_PROJECT));
+       const old=await stage.get<Stage6Proof>(stage6Key);
+       if((old.value?.turns??0)<proof.turns&&!(await stage.atomic().check(old).set(stage6Key,proof).commit()).ok)
+        throw Error("LAB_CONTROL_STAGE6_PROOF_CONFLICT");
+      }
+     }
      this.lastError=null;return;
     }
     // Set permanent fence first, then allow time for in-flight old requests to

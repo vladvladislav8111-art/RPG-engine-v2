@@ -52,6 +52,8 @@ export type LabSession={
  roleplayGuard?:"strict";
  player:{resources:Record<string,number>;stats:Record<string,number>;inventory:Record<string,number>;locationId?:string;linos?:LinosState;jinwoo?:JinwooState;hero?:OrarioHeroProfile;chromaPalette?:ChromaPaletteState;workOrders?:Record<string,LabWorkOrder>;visibleFeatures?:Record<string,LabPlayerFeature>};
  discovered:string[];npcs:Record<string,LabNpcState>;worldProjects?:Record<string,LabWorldProject>;worldEvidence?:Record<string,LabWorldEvidence>;
+ worldRegistryArchive?:{facts:number;projects:number};
+ profilePolicyEpochMinute?:number;
  playerFog?:LabPlayerFog;storyState?:LabStoryState;
  ambientRumors?:Record<string,LabAmbientRumor>;
  mythicNarrative?:LabMythicState;
@@ -141,6 +143,8 @@ export function validateLabSession(s:LabSession,pack:LabPack):LabSession{
  if(!list(s.discovered,500)||s.discovered.some(k=>!pack.locations[k]))throw Error("LAB_SESSION_DISCOVERY_INVALID");
  if(s.playerFog!==undefined)validateLabPlayerFog(s.playerFog,pack);
  if(s.storyState!==undefined)validateLabStoryState(s.storyState,pack);
+ if(s.profilePolicyEpochMinute!==undefined&&(!Number.isSafeInteger(s.profilePolicyEpochMinute)||s.profilePolicyEpochMinute<0))throw Error("LAB_PROFILE_POLICY_EPOCH_INVALID");
+ if(s.worldRegistryArchive!==undefined&&(!Number.isSafeInteger(s.worldRegistryArchive.facts)||s.worldRegistryArchive.facts<0||!Number.isSafeInteger(s.worldRegistryArchive.projects)||s.worldRegistryArchive.projects<0))throw Error("LAB_WORLD_ARCHIVE_COUNT_INVALID");
  if(s.worldEvidence!==undefined){
   if(!map(s.worldEvidence,256))throw Error("LAB_WORLD_EVIDENCE_MAP_INVALID");
   for(const [factId,fact] of Object.entries(s.worldEvidence)){
@@ -263,6 +267,8 @@ export function validateLabSession(s:LabSession,pack:LabPack):LabSession{
  */
 export function assertLabDirectSessionPutAllowed(
  previous:LabSession|null,candidate:LabSession){
+ if(candidate.worldRegistryArchive||candidate.profilePolicyEpochMinute!==undefined)
+  throw Error("LAB_AUTONOMOUS_STATE_REQUIRES_EVENT_COMMIT");
  if(previous?.roleplayGuard==="strict")
   throw Error("LAB_STRICT_SESSION_PUT_FORBIDDEN");
  if(candidate.roleplayGuard==="strict")

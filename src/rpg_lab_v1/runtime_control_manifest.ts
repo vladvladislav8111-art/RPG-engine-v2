@@ -15,7 +15,7 @@ export type CheckpointJob={projectId:string;bundleId:string;expectedSha256:strin
 export type ControlManifest={schema:"RPG_LAB_RUNTIME_CONTROL_V1";generation:number;phase:"prepare"|"freeze"|"active";
  stage:{head:string;archives:string[]};projects:Record<string,string>;archives:Record<string,string[]>;
  kvProjects:FrozenProject[];retiredKvProjects?:FrozenProject[];playtest?:boolean;checkpoints:CheckpointJob[];requiredNarrativeProjects:string[];
- freezeNotBefore:string|null};
+ freezeNotBefore:string|null;newProjects?:Record<string,string>;newArchives?:Record<string,string[]>;docsForNewCampaigns?:boolean;stage6Playtest?:boolean};
 const obj=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const good=(x:unknown):x is string=>typeof x==="string"&&ID.test(x)&&!["__proto__","prototype","constructor"].includes(x);
 const rev=(x:unknown)=>Number.isSafeInteger(x)&&Number(x)>=1;
@@ -32,8 +32,17 @@ export async function parseControlManifest(raw:string,stageHash=STAGE_ID_SHA256)
   (m.retiredKvProjects!==undefined&&!Array.isArray(m.retiredKvProjects))||
   m.kvProjects.length+(m.retiredKvProjects?.length??0)>49||m.checkpoints.length>49||m.requiredNarrativeProjects.length>49)
   throw Error("LAB_CONTROL_INVALID");
- const mapping=parseLabDocsMap(JSON.stringify({...m.projects,"labcore-stage":m.stage.head}));
- parseLabDocsArchiveMap(JSON.stringify({...m.archives,"labcore-stage":m.stage.archives}),mapping);
+ const fresh=m.newProjects??{},freshArchives=m.newArchives??{};
+ if(!obj(fresh)||!obj(freshArchives)||(m.docsForNewCampaigns!==undefined&&typeof m.docsForNewCampaigns!=="boolean")||
+  (m.stage6Playtest!==undefined&&typeof m.stage6Playtest!=="boolean")||
+  (m.stage6Playtest&&(!m.docsForNewCampaigns||!Object.hasOwn(fresh,"labcore-playtest-20261229")))||
+  (!m.docsForNewCampaigns&&Object.keys(fresh).length>0)||
+  Object.keys(fresh).some(p=>p==="labcore-stage"||Object.hasOwn(m.projects,p))||
+  (m.phase!=="prepare"&&Object.keys(fresh).length))throw Error("LAB_CONTROL_NEW_PROJECTS_INVALID");
+ const mapping=parseLabDocsMap(JSON.stringify({...m.projects,...fresh,"labcore-stage":m.stage.head}));
+ parseLabDocsArchiveMap(JSON.stringify({...m.archives,...freshArchives,"labcore-stage":m.stage.archives}),mapping);
+ if(Object.keys(freshArchives).some(p=>!Object.hasOwn(fresh,p))||
+  Object.keys(m.archives).some(p=>!Object.hasOwn(m.projects,p)))throw Error("LAB_CONTROL_NEW_ARCHIVE_INVALID");
  for(const k of [...m.kvProjects,...(m.retiredKvProjects??[])]){
   if(!obj(k)||!good(k.projectId)||!rev(k.packRevision)||
      !Array.isArray(k.sessions)||k.sessions.length>100||k.sessions.some(s=>!obj(s)||!good(s.sessionId)||!rev(s.revision))||

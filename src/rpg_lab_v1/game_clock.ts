@@ -29,3 +29,17 @@ export function labClockMinute(value:string):number|null{
  const parsed=parseLabClock(value);
  return parsed?Math.floor(parsed.ms/60000):null;
 }
+/** Format an internal world tick in the source calendar, preserving exact
+ * milliseconds and never inventing a year-boundary rule. */
+export function labClockAt(template:string,ms:number):string{
+ const c=parseLabClock(template);
+ if(!c||!Number.isSafeInteger(ms)||ms<0)throw Error("LAB_CLOCK_FORMAT_INVALID");
+ const ordinal=Math.floor(ms/86400000),within=ms%86400000;
+ const h=Math.floor(within/3600000),m=Math.floor(within/60000)%60,s=Math.floor(within/1000)%60,frac=within%1000;
+ const two=(v:number)=>String(v).padStart(2,"0");
+ const time=two(h)+":"+two(m)+":"+two(s)+(frac?("."+String(frac).padStart(3,"0")):"");
+ if(c.domain==="day")return "D"+ordinal+" "+time;
+ const d=ordinal-c.year!*366;
+ if(d<1||d>366)throw Error("LAB_CLOCK_CALENDAR_BOUNDARY_UNCONFIGURED");
+ return c.year+"."+String(d).padStart(3,"0")+" "+time;
+}

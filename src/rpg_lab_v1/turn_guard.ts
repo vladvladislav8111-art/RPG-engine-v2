@@ -1,3 +1,4 @@
+import type {WorldRegistry} from "./world_registry_archive.ts";
 import type {LabEngineAction} from "./mechanical_actions.ts";
 import type {MigrationBackupReceipt} from "./migration_receipt.ts";
 /** Atomic roleplay turn gate for opt-in / newly created strict RPG Lab sessions.
@@ -59,10 +60,10 @@ function activeNpcRoles(event:LabConfirmedEvent){
 }
 export function applyGuardedLabEvent(session:LabSession,pack:LabPack,
  event:LabTurnWithPlan,expectedRevision:number,historicProof?:LabSession["events"][number],backupReceipt?:MigrationBackupReceipt,
- automatic?:{event:LabTurnWithPlan;reviewedActors:string[]}){
+ automatic?:{event:LabTurnWithPlan;reviewedActors:string[]},registry?:WorldRegistry){
  // Only the engine may supply automatic. Caller narration remains subject
  // to the original strict gate; private deterministic actions are not prose.
- const changed=applyConfirmedLabEvent(session,pack,automatic?.event??event,historicProof,backupReceipt);
+ const changed=applyConfirmedLabEvent(session,pack,automatic?.event??event,historicProof,backupReceipt,registry);
  if(session.roleplayGuard!=="strict")
   return {next:changed,guardRequired:false,guardVerified:false,checkedActorIds:[]};
  let cycleVerified=false;
@@ -143,7 +144,7 @@ export function applyGuardedLabEvent(session:LabSession,pack:LabPack,
  const review=reviewLabNarration(pack,changed,{
   npcIds:plan.npcIds,expectedSessionRevision:expectedRevision+1,
   beats:plan.beats,contextEventRef:event.sourceRef,
- },expectedRevision+1);
+ },expectedRevision+1,registry);
  if(!review.readyToRender)
   throw Error("LAB_STRICT_NARRATION_REJECTED:"+review.failures
    .map(x=>x.code+":"+x.actorId+":"+x.detail).slice(0,8).join(",")+

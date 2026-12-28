@@ -1,3 +1,4 @@
+import type {WorldRegistry} from "./world_registry_archive.ts";
 /** Resolve a saved RPG Lab project before the existing read-only World V3 dispatcher.
  * The loader is injected so pure tests cannot touch Deno KV or Shura data.
  */
@@ -20,6 +21,7 @@ export type LabSessionLoader=(projectId:string,sessionId:string)=>Promise<{
  pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
  readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
  recallOwnedRefs?:(pairs:import("./npc_memory_archive.ts").RecallPair[])=>Promise<void>;
+ recallRegistry?:(beats:import("./narrative_guard.ts").LabNarrativeBeat[])=>Promise<WorldRegistry>;
 }>;
 const projectId=/^[A-Za-z0-9_-]{3,64}$/;
 const record=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
@@ -49,7 +51,7 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
     await loaded.recallOwnedRefs(pairs);
    }
    const checked=reviewLabNarration(loaded.pack,loaded.session,
-    request,loaded.sessionRevision);
+    request,loaded.sessionRevision,loaded.recallRegistry?await loaded.recallRegistry(request.beats):undefined);
    jobs.push({...job,payload:{rpgLabNarrationResolvedV1:checked}});
    continue;
   }

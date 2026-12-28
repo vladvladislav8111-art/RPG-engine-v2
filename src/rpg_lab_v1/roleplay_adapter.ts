@@ -1,3 +1,4 @@
+import type {WorldRegistry} from "./world_registry_archive.ts";
 /** Roleplay-specific, source-backed RPG Lab tool adapter.
  * No dependency on any legacy Shura saveId or world-context packet.
  * Purely read-only, GM-private; does not decide dialogue or mutate state.
@@ -27,6 +28,7 @@ type Loaded={
  pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
  readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
  recallOwnedRefs?:(pairs:RecallPair[])=>Promise<void>;
+ recallRegistry?:(beats:import("./narrative_guard.ts").LabNarrativeBeat[])=>Promise<WorldRegistry>;
 };
 export type LabRoleplayLoader=(projectId:string,sessionId:string)=>Promise<Loaded>;
 const good=(s:unknown)=>typeof s==="string"&&/^[A-Za-z0-9_-]{3,64}$/.test(s);
@@ -198,7 +200,7 @@ export async function reviewLabRoleplayScene(load:LabRoleplayLoader,
   npcIds:request.npcIds,expectedSessionRevision:request.expectedSessionRevision,
   beats:request.beats,contextEventRef:request.contextEventRef,
   requiredMemoryRefs:request.requiredMemoryRefs,
- },s.sessionRevision);
+ },s.sessionRevision,s.recallRegistry?await s.recallRegistry(request.beats):undefined);
  const eraAudit=request.danmachiAuditBeats===undefined?null:
   auditDanmachiEraScene(s.pack,s.session,request.danmachiAuditBeats);
  return {...reviewed,
