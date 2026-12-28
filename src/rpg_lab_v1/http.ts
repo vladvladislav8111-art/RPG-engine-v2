@@ -308,7 +308,7 @@ export async function commitLabCampaignEvent(args:{
 export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  projectId:string;sessionId:string;expectedRevision:number;
  event:LabTurnWithPlan;expectedPackRevision?:number;
-},loaded?:{pack:LabPack;revision:number}){
+},loaded?:{pack:LabPack;revision:number},preview=false){
  const {projectId,sessionId,expectedRevision,event,expectedPackRevision}=args;
  if(!projectRe.test(projectId)||!projectRe.test(sessionId)||!Number.isSafeInteger(expectedRevision)||
   expectedRevision<1)throw Error("LAB_EVENT_SESSION_REF_INVALID");
@@ -338,6 +338,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  const isMigration=actionKind==="chroma_v4_migrate",isRollback=actionKind==="chroma_v4_rollback";
  let restoreEntry:Deno.KvEntryMaybe<MigrationRestorePoint>|undefined;
  let restorePoint:MigrationRestorePoint|undefined;
+ if(preview&&(isMigration||isRollback))throw Error("LAB_PREVIEW_MIGRATION_UNSUPPORTED");
  if(isMigration||isRollback){
   const allowed=new Set(["sourceRef","time","kind","summary","knownBy","gmConfirmed","playerSystem"]);
   if(event.gmConfirmed!==true||event.playerSystem?.playerApproved!==true||
@@ -426,6 +427,24 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  const huntReceipt=event.playerSystem?.kind==="hunt_batch"?next.player.jinwoo?.lastHuntBatch:undefined;
  if(huntReceipt&&huntReceipt.sourceRef!==event.sourceRef)throw Error("HUNT_RECEIPT_SOURCE_MISMATCH");
  const value=await encodeLabSession(next,pack,expectedRevision+1,kv.backend==="google-docs");
+ if(preview){
+  for(const tick of workspace.ticks){
+   if((await kv.get([ROOT,"event_refs",projectId,sessionId,tick.event.sourceRef])).value!==null)
+    throw Error("LAB_AUTONOMY_INTERNAL_REF_COLLISION");
+  }
+  const changes=(before:Record<string,number>,after:Record<string,number>)=>
+   Object.entries(after).filter(([id,v])=>v!==(before[id]??0))
+    .map(([id,v])=>({id,before:before[id]??0,after:v}));
+  return {ok:true as const,revision:expectedRevision,projectId,sessionId,packRevision,
+   prepared:true,committed:false,readOnly:true,gmOnly:true,notPlayerVisible:true,
+   sourceRef:event.sourceRef,gameClock:session.gameClock,proposedGameClock:next.gameClock,
+   rememberedBy:[] as string[],legacySaveTouched:false as const,
+   roleplayGuardRequired:checked.guardRequired,roleplayGuardVerified:checked.guardVerified,
+   resourceChanges:changes(session.player.resources,next.player.resources),
+   inventoryChanges:changes(session.player.inventory,next.player.inventory),
+   mechanical:mechanical?.receipt??[],continuous:continuous?.receipt??[],
+   autonomousTimeline:timeline,worldProjectTransitions:auto?.receipt.projectIds.length??0};
+ }
  const head=await prepareLabSessionHead(kv,projectId,sessionId,value);
  let tx=kv.atomic()
   .check({key:keyOf(projectId),versionstamp:project.versionstamp})
@@ -788,7 +807,8 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
    const data=await limited(req);
    if(!obj(data))throw Error("LAB_EVALUATE_BODY_REQUIRED");
    if(data.expectedRevision!==undefined&&data.expectedRevision!==result.value.revision)throw Error("LAB_REVISION_CONFLICT");
-   let jobs=data.jobs as LabJob[];let sessionRevision:number|null=null;
+   let savedSession:LabSession|undefined;
+   const jobs=data.jobs as LabJob[];let sessionRevision:number|null=null;
    const activePack=await decodeLabPack(result.value);
    if(data.sessionId!==undefined){
     if(typeof data.sessionId!=="string"||!projectRe.test(data.sessionId))throw Error("LAB_SESSION_ID_INVALID");
@@ -796,10 +816,10 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
     if(!sessionData.value)throw Error("LAB_SESSION_NOT_FOUND");
     if(data.expectedSessionRevision!==undefined&&data.expectedSessionRevision!==sessionData.value.revision)
      throw Error("LAB_REVISION_CONFLICT");
-    jobs=withSessionDefaults(jobs,await decodeLabSessionFromKv(kv,projectId,data.sessionId as string,sessionData.value,activePack));
+    savedSession=await decodeLabSessionFromKv(kv,projectId,data.sessionId as string,sessionData.value,activePack);
     sessionRevision=sessionData.value.revision;
    }
-   return reply({...evaluateLabPack(activePack,jobs),packRevision:result.value.revision,sessionRevision});
+   return reply({...evaluateLabPack(activePack,jobs,raw=>savedSession?withSessionDefaults(raw,savedSession):raw),packRevision:result.value.revision,sessionRevision});
   }
   if(action===null&&req.method==="PUT"||action==="import"&&req.method==="POST"){
    const data=await limited(req);

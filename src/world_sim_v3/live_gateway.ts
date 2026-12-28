@@ -4,7 +4,7 @@ import {sheetsBatchGet} from '../google.ts';
 import {dispatchWorldV3Batch,type WorldV3BatchRequest} from './runtime_facade.ts';
 import {attachAuthoritativeWorldSources,parseLiveClock} from './source_bridge.ts';
 import {hydrateLabBridgeRequest} from '../rpg_lab_v1/bridge.ts';
-import {loadLabProjectFromKv,loadLabSessionFromKv,storage} from '../rpg_lab_v1/http.ts';
+import {loadLabProjectFromKv,loadLabSessionFromKv,storage,commitLabCampaignEventInKv} from '../rpg_lab_v1/http.ts';
 import {getGoogleProjectSources,autoSyncGoogleProject} from '../rpg_lab_v1/google_sync.ts';
 export async function simulateWorldV3BatchLive(req:WorldV3BatchRequest){
  const labKeys=new Set(["rpgLabNarrationV1","rpgLabSceneV1","rpgLabTickV1","rpgLabSessionV1","rpgLabV1","rpgLabSourcesV1"]);
@@ -17,7 +17,12 @@ export async function simulateWorldV3BatchLive(req:WorldV3BatchRequest){
  const kv=await storage(projectId);
  await autoSyncGoogleProject(kv,projectId);
  return await getGoogleProjectSources(kv,projectId);
-},loadLabSessionFromKv);
+},loadLabSessionFromKv,async(projectId,sessionId,expectedRevision,expectedPackRevision,event)=>{
+ const db=await storage(projectId);
+ if(db.backend!=="google-docs")throw Error("LAB_PREVIEW_DOCS_REQUIRED");
+ return commitLabCampaignEventInKv(db,{projectId,sessionId,expectedRevision,expectedPackRevision,
+  event:{...event,gmConfirmed:true}},undefined,true);
+});
  if(config.legacyRuntimeDisabled)
   return dispatchWorldV3Batch(hydrated,config.rpgLabStorage==="google-docs"||config.rpgLabRequireDocsForNew?"LAB-DOCS":"LAB-PREPARE");
  const liveBoard=Array.isArray(hydrated.jobs)&&hydrated.jobs.some(j=>j.operation==='offer_board'&&j.payload?.boardMode==='CURRENT_SOURCE_ONLY');

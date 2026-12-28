@@ -442,11 +442,12 @@ export function evaluateLabJob(pack:LabPack,job:LabJob):unknown{
   default:throw Error("LAB_OPERATION_UNKNOWN");
  }
 }
-export function evaluateLabPack(pack:LabPack,jobs:LabJob[]){
+export function evaluateLabPack(pack:LabPack,jobs:LabJob[],attachSavedState?:(jobs:LabJob[])=>LabJob[]){
  validateLabPack(pack);
  if(!Array.isArray(jobs)||jobs.length<1||jobs.length>20||JSON.stringify(jobs).length>60000)throw Error("LAB_JOB_BATCH_LIMIT");
  const ids=new Set<string>();
- const results=jobs.map(job=>{
+ // Bound client input before adding the server-owned snapshot.
+ const results=(attachSavedState?attachSavedState(jobs):jobs).map(job=>{
   if(!safeObj(job)||!ID.test(job.id)||ids.has(job.id))throw Error("LAB_JOB_INVALID_ID");
   ids.add(job.id);
   try{return {id:job.id,kind:job.kind,ok:true,value:evaluateLabJob(pack,job)};}
