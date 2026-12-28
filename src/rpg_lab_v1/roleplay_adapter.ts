@@ -1,3 +1,4 @@
+import type {WorldRegistry} from "./world_registry_archive.ts";
 /** Roleplay-specific, source-backed RPG Lab tool adapter.
  * No dependency on any legacy Shura saveId or world-context packet.
  * Purely read-only, GM-private; does not decide dialogue or mutate state.
@@ -27,6 +28,7 @@ type Loaded={
  pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
  readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
  recallOwnedRefs?:(pairs:RecallPair[])=>Promise<void>;
+ recallRegistry?:(beats:import("./narrative_guard.ts").LabNarrativeBeat[])=>Promise<WorldRegistry>;
 };
 export type LabRoleplayLoader=(projectId:string,sessionId:string)=>Promise<Loaded>;
 const good=(s:unknown)=>typeof s==="string"&&/^[A-Za-z0-9_-]{3,64}$/.test(s);
@@ -69,13 +71,15 @@ export async function readLabRoleplayScene(load:LabRoleplayLoader,
     s.session,npcId,request.dialogueText!,request.maxMemories??8,archive[npcId]??[])}));
  const from=narrativeMinute(s.session.gameClock);
  const to=request.toMinute;
+ const autonomousProfile=s.pack.autonomyRules?.profilePolicy==="profile_v1";
  if(to!==undefined&&(from===null||!Number.isSafeInteger(to)||
-   to<from||to-from>10080))
+   to<from||(!autonomousProfile&&to-from>10080)))
   throw Error("LAB_ROLEPLAY_SCENE_TICK_INVALID");
+ const previewTo=from===null?null:Math.min(to??from,from+10080);
  const due=to!==undefined?dueLabWorldProjects(s.session.worldProjects,to):[];
  const worldCycle=from!==null?
    previewLabLivingWorldCycle(s.pack,s.session,{
-     npcIds,fromMinute:from,toMinute:to??from,
+     npcIds,fromMinute:from,toMinute:previewTo!,
      focusEventRef:request.eventRef,maxPerActor:2,
    }):null;
  const answer={...brief,schema:"RPG_LAB_ROLEPLAY_CONTEXT_V1",
@@ -111,6 +115,10 @@ export async function readLabRoleplayScene(load:LabRoleplayLoader,
   currentInworldMinute:from,
   ...(to!==undefined?{reviewThroughMinute:to}:{}),
   dueWorldProjects:due,
+  ...(autonomousProfile?{engineAutonomy:{confirmedRecentWorldActions:(s.session.worldEvents??[]).slice(-12),
+   previewThroughMinute:previewTo,requestedThroughMinute:to??from,
+   previewTruncated:to!==undefined&&previewTo!==null&&to>previewTo,
+   note:"These journal actions were actually committed. The forecast remains advisory; the engine resolves eligible work and reports on commit. Do not copy GM-only actions into player knowledge."}}:{}),
   localAmbientRumors:s.session.player.locationId?
    readLabAmbientRumors(s.session,s.session.player.locationId,6):[],
   ambientRumorsAreUnverified:true,
@@ -123,7 +131,7 @@ export async function readLabRoleplayScene(load:LabRoleplayLoader,
      request.dialogueText??""),
    danmachiNpcSuspicion:readPrivateNpcSuspicion(s.session,npcIds),
    danmachiNpcIntents:from===null?null:proposeDanmachiNpcIntentCycle(
-    s.pack,s.session,{npcIds,fromMinute:from,toMinute:to??from,
+    s.pack,s.session,{npcIds,fromMinute:from,toMinute:previewTo!,
      signals:request.danmachiSignals??[]}),
   }:{}),
   ...(s.session.player.jinwoo?{
@@ -136,7 +144,7 @@ export async function readLabRoleplayScene(load:LabRoleplayLoader,
   storyRoutes:previewLabStoryPaths(s.pack,s.session),
   playerKnownSummary:{knownFacts:Object.keys(s.session.playerFog?.entries??{}).length,
    exploredAreas:Object.keys(s.session.playerFog?.areas??{}).length},
-  resolutionRequired:due.length>0,
+  resolutionRequired:!autonomousProfile&&due.length>0,
   mustUseSourceBoundCommit:s.session.roleplayGuard==="strict",
   note:"GM ONLY; do not disclose private memories or proposal decisions to player."};
  if(JSON.stringify(answer).length>60000)throw Error("LAB_ROLEPLAY_CONTEXT_TOO_LARGE");
@@ -198,7 +206,7 @@ export async function reviewLabRoleplayScene(load:LabRoleplayLoader,
   npcIds:request.npcIds,expectedSessionRevision:request.expectedSessionRevision,
   beats:request.beats,contextEventRef:request.contextEventRef,
   requiredMemoryRefs:request.requiredMemoryRefs,
- },s.sessionRevision);
+ },s.sessionRevision,s.recallRegistry?await s.recallRegistry(request.beats):undefined);
  const eraAudit=request.danmachiAuditBeats===undefined?null:
   auditDanmachiEraScene(s.pack,s.session,request.danmachiAuditBeats);
  return {...reviewed,

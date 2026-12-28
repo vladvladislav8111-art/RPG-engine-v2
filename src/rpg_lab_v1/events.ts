@@ -1,3 +1,5 @@
+import {configuredProfileReport,PROFILE_REPORT_DELAY} from "./profile_policy.ts";
+import type {WorldRegistry} from "./world_registry_archive.ts";
 import {elapsedLabMs,labClockMinute} from "./game_clock.ts";
 import type {MigrationBackupReceipt} from "./migration_receipt.ts";
 /**
@@ -130,7 +132,7 @@ function nextTimeValid(after:string,before:string):boolean{
  return elapsed!==null&&elapsed>=0;
 }
 
-export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:LabConfirmedEvent,historicProof?:LabSession["events"][number],backupReceipt?:MigrationBackupReceipt):LabSession{
+export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:LabConfirmedEvent,historicProof?:LabSession["events"][number],backupReceipt?:MigrationBackupReceipt,registry?:WorldRegistry,internalWorldStep=false):LabSession{
  validateLabSession(session,pack);
  if(!record(event)||event.gmConfirmed!==true||!good(event.sourceRef)||!good(event.kind)||
     !phrase(event.time,100)||!phrase(event.summary,600)||!bounded(event.knownBy,60))
@@ -158,7 +160,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
     ["accepted","active","blocked"].includes(p.status))){
    if(previousMinute===null||nextMinute===null)
     throw Error("LAB_WORLD_PROJECT_CLOCK_COMPARABILITY_REQUIRED");
-   if(nextMinute-previousMinute>10080&&
+   if(!internalWorldStep&&nextMinute-previousMinute>10080&&
       Object.values(session.worldProjects??{}).some(p=>
        p.nextReviewMinute!==undefined&&p.nextReviewMinute<=nextMinute))
     throw Error("LAB_WORLD_PROJECT_CATCHUP_WINDOW_EXCEEDED");
@@ -519,10 +521,11 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   const from=session.npcs[relay.speakerNpcId]?.locationId;
   const to=session.npcs[relay.listenerNpcId]?.locationId;
   if(relay.routeId!==undefined){
-   const rule=pack.autonomyRules?.reports?.find(r=>r.id===relay.routeId&&r.speakerId===relay.speakerNpcId&&r.listenerId===relay.listenerNpcId);
+   const rule=pack.autonomyRules?.reports?.find(r=>r.id===relay.routeId&&r.speakerId===relay.speakerNpcId&&r.listenerId===relay.listenerNpcId)??
+    (configuredProfileReport(pack,relay.speakerNpcId,relay.listenerNpcId,relay.routeId)?{delayMinutes:PROFILE_REPORT_DELAY,terms:[]}:undefined);
    if(!rule||source.privacy!=="public"||["disproved","doubted"].includes(source.confidence??"")||
       (elapsedLabMs(source.learnedAt,event.time)??-1)<rule.delayMinutes*60000||
-      !rule.terms.some(t=>(source.perceivedFact??source.summary).toLowerCase().includes(t.toLowerCase()))||
+      (rule.terms.length>0&&!rule.terms.some(t=>(source.perceivedFact??source.summary).toLowerCase().includes(t.toLowerCase())))||
       !observations.some(o=>o.npcId===relay.listenerNpcId&&o.sourceActor===relay.speakerNpcId&&
         o.relayedSourceRef===relay.sourceMemoryRef&&o.channel==="report"&&o.confidence==="uncertain"&&
         o.perceivedFact===(source.perceivedFact??source.summary).slice(0,600)))
@@ -540,7 +543,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   throw Error("LAB_WORLD_EVIDENCE_BATCH_INVALID");
  for(const input of evidence){
   if(!record(input)||!good(input.factId)||
-     next.worldEvidence?.[input.factId])
+     (next.worldEvidence?.[input.factId]||registry?.facts[input.factId]))
    throw Error("LAB_WORLD_EVIDENCE_DUPLICATE_OR_BAD_ID");
   const fact=validateLabWorldEvidence({...input,sourceRef:event.sourceRef});
   if(fact.observedBy.some(npcId=>!event.knownBy.includes(npcId)||
@@ -550,7 +553,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   if(fact.locationId!==undefined&&!pack.locations[fact.locationId])
    throw Error("LAB_WORLD_EVIDENCE_LOCATION_UNKNOWN");
   if(fact.supersedesFactId!==undefined&&
-     (!session.worldEvidence?.[fact.supersedesFactId]||
+     (!(session.worldEvidence?.[fact.supersedesFactId]||registry?.facts[fact.supersedesFactId])||
       fact.supersedesFactId===fact.factId))
    throw Error("LAB_WORLD_EVIDENCE_SUPERSEDED_SOURCE_UNKNOWN");
   next.worldEvidence={...(next.worldEvidence??{}),
@@ -709,6 +712,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
      !Number.isSafeInteger(change.expectedRevision)||change.expectedRevision<0||
      !record(change.record)||nextMinute===null)
     throw Error("LAB_WORLD_PROJECT_CHANGE_INVALID");
+  if(registry?.projects[change.projectId]&&!session.worldProjects?.[change.projectId])throw Error("LAB_WORLD_PROJECT_ARCHIVED_TERMINAL");
   const prev=session.worldProjects?.[change.projectId];
   if((prev?.revision??0)!==change.expectedRevision||
      change.record.revision!==change.expectedRevision+1||
@@ -750,7 +754,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
  if(nextMinute!==null&&previousMinute!==null&&nextMinute>previousMinute){
   const due=dueLabWorldProjects(session.worldProjects,nextMinute);
   const reviewed=new Set(projectChanges.map(p=>p.projectId));
-  if(due.some(p=>!reviewed.has(p.projectId)))
+  if(!internalWorldStep&&due.some(p=>!reviewed.has(p.projectId)))
     throw Error("LAB_WORLD_PROJECT_REVIEW_REQUIRED:"+due.filter(p=>!reviewed.has(p.projectId))
      .map(p=>p.projectId).join(","));
  }

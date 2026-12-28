@@ -1,3 +1,6 @@
+import {WorldTurnWorkspace} from "./world_timeline.ts";
+import {appendWorldRegistryArchive,readWorldRegistry,recallWorldRegistry,type WorldRegistry} from "./world_registry_archive.ts";
+import {PROFILE_POLICY_VERSION} from "./profile_policy.ts";
 import {proveLabDocsStorage} from "./docs_probe.ts";
 import {importReconciledCheckpoint,parseCheckpointMap} from "./checkpoint_import.ts";
 import {readExactCheckpointDocument} from "./google_drive.ts";
@@ -42,24 +45,45 @@ import {
  getGoogleProjectSources,disconnectGoogleProject,
 } from "./google_sync.ts";
 const ROOT="rpg-lab-v1";
+const STAGE6_RESERVED="labcore-playtest-20261229";
+function rejectReservedProject(projectId:string){if(projectId===STAGE6_RESERVED)throw Error("LAB_SYNTHETIC_PROOF_READ_ONLY");}
 let kvPromise:Promise<Deno.Kv>|undefined;
 let docsStorage:GoogleDocsLabStorage|undefined;
 let docsStorageSignature="";
 const reply=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}});
 const keyOf=(id:string)=>([ROOT,"projects",id] as const);
-export async function storage():Promise<LabStorage>{
- if(config.rpgLabStorage==="google-docs"){
-  const map=parseLabDocsMap(config.rpgLabDocsMap);
-  const signature=JSON.stringify([config.rpgLabDocsMap,config.rpgLabDocsArchiveMap,config.allowWrites]);
+export async function storage(projectId?:string):Promise<LabStorage>{
+ const fresh=config.rpgLabRequireDocsForNew?JSON.parse(config.rpgLabNewDocsMap) as Record<string,string>:{};
+ const routed=projectId!==undefined&&Object.hasOwn(fresh,projectId);
+ if(config.rpgLabStorage==="google-docs"||routed){
+  const mapText=routed?config.rpgLabNewDocsMap:config.rpgLabDocsMap;
+  const archiveText=routed?config.rpgLabNewDocsArchiveMap:config.rpgLabDocsArchiveMap;
+  const map=parseLabDocsMap(mapText);
+  const signature=JSON.stringify([mapText,archiveText,config.allowWrites]);
   if(!docsStorage||docsStorageSignature!==signature){
    docsStorage=new GoogleDocsLabStorage(map,new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites,
-    parseLabDocsArchiveMap(config.rpgLabDocsArchiveMap,map));docsStorageSignature=signature;
+    parseLabDocsArchiveMap(archiveText,map));docsStorageSignature=signature;
   }
   return docsStorage;
  }
  if(config.rpgLabStorage!=="kv")throw Error("LAB_STORAGE_BACKEND_INVALID");
  if(!config.enableKv)throw Error("LAB_KV_DISABLED");
  kvPromise??=Deno.openKv();return await kvPromise;
+}
+async function inventoryStorages():Promise<LabStorage[]>{
+ const base=await storage();
+ if(!config.rpgLabRequireDocsForNew)return [base];
+ const ids=Object.keys(JSON.parse(config.rpgLabNewDocsMap));
+ return ids.length?[base,await storage(ids[0])]:[base];
+}
+function defaultDocsPolicy(pack:LabPack,kv:LabStorage):LabPack{
+ if(kv.backend==="google-docs"&&config.rpgLabRequireDocsForNew)
+  return validateLabPack({...pack,autonomyRules:{...pack.autonomyRules,profilePolicy:PROFILE_POLICY_VERSION}});
+ return pack;
+}
+function requireDocsForCreation(kv:LabStorage){
+ if(config.rpgLabRequireDocsForNew&&kv.backend!=="google-docs")
+  throw Error("LAB_NEW_CAMPAIGN_REQUIRES_PROVISIONED_GOOGLE_DOC");
 }
 async function limited(req:Request):Promise<unknown>{
  const length=Number(req.headers.get("content-length")??"0");
@@ -80,7 +104,7 @@ const projectRe=/^[a-zA-Z0-9_-]{3,64}$/;
 const unexpected=(e:unknown)=>e instanceof Error?e.message:"LAB_UNKNOWN_ERROR";
 export async function loadLabProjectFromKv(projectId:string,expectedRevision?:number):Promise<{pack:LabPack;revision:number}>{
  if(!projectRe.test(projectId))throw Error("LAB_PROJECT_ID_INVALID");
- const kv=await storage();
+ const kv=await storage(projectId);
  await autoSyncGoogleProject(kv,projectId);
  const result=await kv.get<LabStored>(keyOf(projectId));
  if(!result.value)throw Error("LAB_PROJECT_NOT_FOUND");
@@ -89,11 +113,11 @@ export async function loadLabProjectFromKv(projectId:string,expectedRevision?:nu
 }
 /** Inventory only: no cross-project migration, no historic events exposed. */
 export async function listLabCampaignInventory(includeArchived=false){
- const kv=await storage(),campaigns:{
+ const campaigns:{
   projectId:string;sessionId:string;revision:number;gameClock:string;
   archived:boolean;archivedAt?:string;
  }[]=[];
- for await(const project of kv.list<LabStored>({prefix:[ROOT,"projects"]},{limit:50})){
+ for(const kv of await inventoryStorages())for await(const project of kv.list<LabStored>({prefix:[ROOT,"projects"]},{limit:50})){
   const projectId=String(project.key[2]);
   for await(const sess of kv.list<LabSessionStored>({
     prefix:[ROOT,"sessions",projectId]},{limit:100})){
@@ -113,8 +137,10 @@ export async function listLabCampaignInventory(includeArchived=false){
  * their events, compressed chunks, private memories, or linked Drive files.
  */
 export async function archiveLabCampaigns(targets:LabArchiveTarget[],reason:string){
- const kv=await storage();
- return archiveLabCampaignsInKv(kv,targets,reason);
+ const projects=new Set(targets.map(t=>t.projectId));
+ for(const id of projects)rejectReservedProject(id);
+ if(config.rpgLabRequireDocsForNew&&projects.size!==1)throw Error("LAB_ARCHIVE_ONE_PROJECT_PER_TRANSACTION");
+ return archiveLabCampaignsInKv(await storage(targets[0]?.projectId),targets,reason);
 }
 export async function archiveLabCampaignsInKv(kv:LabStorage,targets:LabArchiveTarget[],reason:string){
  validateLabArchiveRequest(targets,reason);
@@ -147,12 +173,14 @@ export async function archiveLabCampaignsInKv(kv:LabStorage,targets:LabArchiveTa
  * No old campaign is migrated; player must later create a fresh session.
  */
 export async function installFreshDanmachiWorld(projectId:string){
+ rejectReservedProject(projectId);
  if(!projectRe.test(projectId))throw Error("LAB_NEW_WORLD_ID_INVALID");
  const pack=buildFreshDanmachiLabPack(projectId);
- const kv=await storage(),key=keyOf(projectId);
+ const kv=await storage(projectId),key=keyOf(projectId);
+ requireDocsForCreation(kv);
  const saved=await kv.get<LabStored>(key);
  if(saved.value)throw Error("LAB_NEW_WORLD_ID_ALREADY_EXISTS");
- const value=await encodeLabPack(pack,1,kv.backend==="google-docs");
+ const value=await encodeLabPack(defaultDocsPolicy(pack,kv),1,kv.backend==="google-docs");
  const done=await kv.atomic().check({key,versionstamp:saved.versionstamp})
    .set(key,value).commit();
  if(!done.ok)throw Error("LAB_REVISION_CONFLICT");
@@ -165,10 +193,11 @@ export async function installFreshDanmachiWorld(projectId:string){
 export async function loadLabSessionFromKv(projectId:string,sessionId:string):
  Promise<{pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
  readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
- recallOwnedRefs?:(pairs:import("./npc_memory_archive.ts").RecallPair[])=>Promise<void>}>{
+ recallOwnedRefs?:(pairs:import("./npc_memory_archive.ts").RecallPair[])=>Promise<void>;
+ recallRegistry?:(beats:import("./narrative_guard.ts").LabNarrativeBeat[])=>Promise<WorldRegistry>}>{
  if(!projectRe.test(projectId)||!projectRe.test(sessionId))throw Error("LAB_SESSION_ID_INVALID");
  const {pack,revision:packRevision}=await loadLabProjectFromKv(projectId);
- const kv=await storage();
+ const kv=await storage(projectId);
  const saved=await kv.get<LabSessionStored>([ROOT,"sessions",projectId,sessionId]);
  if(!saved.value)throw Error("LAB_SESSION_NOT_FOUND");
  const archive=await kv.get<LabArchiveMarker>(archivedLabKey(projectId,sessionId));
@@ -177,7 +206,22 @@ export async function loadLabSessionFromKv(projectId:string,sessionId:string):
  return {pack,packRevision,session,sessionRevision:saved.value.revision,
   ...(kv.backend==="google-docs"?{
    readArchivedMemories:(ids:string[])=>readArchivedNpcMemories(kv,session,ids),
-   recallOwnedRefs:async(pairs:import("./npc_memory_archive.ts").RecallPair[])=>{await recallOwnedMemoryRefs(kv,session,pack,pairs);}
+   recallOwnedRefs:async(pairs:import("./npc_memory_archive.ts").RecallPair[])=>{await recallOwnedMemoryRefs(kv,session,pack,pairs);},
+   recallRegistry:async(beats:import("./narrative_guard.ts").LabNarrativeBeat[])=>{
+    if(!Array.isArray(beats)||beats.length>64)throw Error("LAB_WORLD_ARCHIVE_RECALL_LIMIT");
+    const registry=await readWorldRegistry(kv,session);
+    const ids=[...new Set(beats.map(b=>b.actorId))].filter(id=>!!session.npcs[id]);
+    const archived=await readArchivedNpcMemories(kv,session,ids);
+    const pairs:import("./npc_memory_archive.ts").RecallPair[]=[];
+    for(const beat of beats)for(const claim of beat.worldClaims??[]){
+     const fact=session.worldEvidence?.[claim.factId]??registry.facts[claim.factId];
+     if(!fact)continue;
+     const memory=archived[beat.actorId]?.find(m=>memoryOrigin(m)===fact.sourceRef);
+     if(memory)pairs.push({npcId:beat.actorId,sourceRef:memory.sourceRef});
+    }
+    await recallOwnedMemoryRefs(kv,session,pack,pairs);
+    return registry;
+   }
   }:{})};
 }
 /** Shared write gate for HTTP and the opt-in ChatGPT MCP tool.
@@ -188,9 +232,11 @@ export async function createLabCampaign(args:{
  projectId:string;sessionId:string;gameClock:string;locationId?:string;characterProfile?:"none"|"linos"|"orario_player";
 }):Promise<{ok:true;revision:number;projectId:string;sessionId:string;legacySaveTouched:false}>{
  const {projectId,sessionId,gameClock,locationId,characterProfile="none"}=args;
+ rejectReservedProject(projectId);
  if(!projectRe.test(projectId)||!projectRe.test(sessionId)||
     typeof gameClock!=="string"||gameClock.length<1||gameClock.length>100)
   throw Error("LAB_NEW_CAMPAIGN_INVALID");
+ requireDocsForCreation(await storage(projectId));
  if(!["none","linos","orario_player"].includes(characterProfile))throw Error("LAB_CHARACTER_PROFILE_INVALID");
  // For an explicitly new Chroma campaign at the Orario gate, install the
  // isolated DanMachi starter pack if (and only if) its project ID is unused.
@@ -237,7 +283,7 @@ export async function createLabCampaign(args:{
   },
   discovered:startingLocation?[startingLocation]:[],npcs:{},events:[],worldEvents:[]};
  validateLabSession(session,pack);
- const kv=await storage(),key=[ROOT,"sessions",projectId,sessionId];
+ const kv=await storage(projectId),key=[ROOT,"sessions",projectId,sessionId];
  const existing=await kv.get<LabSessionStored>(key);
  if(existing.value)throw Error("LAB_CAMPAIGN_ALREADY_EXISTS");
  const value=await encodeLabSession(session,pack,1,kv.backend==="google-docs");
@@ -252,9 +298,10 @@ export async function commitLabCampaignEvent(args:{
 }):Promise<{ok:true;revision:number;projectId:string;sessionId:string;
  sourceRef:string;gameClock:string;rememberedBy:string[];legacySaveTouched:false;
  roleplayGuardRequired:boolean;roleplayGuardVerified:boolean;huntReceipt?:HuntReceipt;
- autonomous?:ReturnType<typeof planAutonomousTurn>["receipt"];mechanical?:ReturnType<typeof resolveLabMechanicalActions>["receipt"];continuous?:ReturnType<typeof resolveLabContinuousProcesses>["receipt"]}>{
+ autonomous?:ReturnType<typeof planAutonomousTurn>["receipt"];mechanical?:ReturnType<typeof resolveLabMechanicalActions>["receipt"];continuous?:ReturnType<typeof resolveLabContinuousProcesses>["receipt"];autonomousTimeline?:{ticks:number;projectTransitions:number;reactions:number;reports:number;scheduled:number}}>{
+ rejectReservedProject(args.projectId);
  const loaded=await loadLabProjectFromKv(args.projectId);
- return commitLabCampaignEventInKv(await storage(),args,loaded);
+ return commitLabCampaignEventInKv(await storage(args.projectId),args,loaded);
 }
 
 /** Same authoritative CAS path, injectable KV for isolated integration tests. */
@@ -270,7 +317,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  const packRevision=project.value.revision;
  if((expectedPackRevision!==undefined&&expectedPackRevision!==packRevision)||
     (loaded&&loaded.revision!==packRevision))throw Error("LAB_REVISION_CONFLICT");
- const pack=loaded?.pack??await decodeLabPack(project.value);
+ const pack=defaultDocsPolicy(loaded?.pack??await decodeLabPack(project.value),kv);
  const key=[ROOT,"sessions",projectId,sessionId];
  const existing=await kv.get<LabSessionStored>(key);
  if(!existing.value)throw Error("LAB_SESSION_NOT_FOUND");
@@ -278,7 +325,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  if(retired.value)throw Error("LAB_CAMPAIGN_ARCHIVED");
  if(existing.value.revision!==expectedRevision)throw Error("LAB_REVISION_CONFLICT");
  const session=await decodeLabSessionFromKv(kv,projectId,sessionId,existing.value,pack);
- if(!event||typeof event.sourceRef!=="string"||
+ if(!event||typeof event.sourceRef!=="string"||event.sourceRef.startsWith("lab_auto_")||
     !/^[A-Za-z_][A-Za-z0-9_.:-]{0,79}$/.test(event.sourceRef))
   throw Error("LAB_EVENT_SOURCE_REF_INVALID");
  // One immutable per-turn event record preserves original witness and feature
@@ -324,13 +371,9 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
    gameClock:restored.gameClock,rememberedBy:[] as string[],legacySaveTouched:false as const,
    roleplayGuardRequired:false,roleplayGuardVerified:false};
  }
- const worldRows=session.worldEvents??[];
- const worldArchive=kv.backend==="google-docs"&&worldRows.length>=220?worldRows.slice(0,128):[];
- const workingSession=worldArchive.length?{...session,worldEvents:worldRows.slice(worldArchive.length)}:session;
- const memoryPlan=kv.backend==="google-docs"&&!isMigration&&!isRollback?
-  planNpcMemoryWindow(workingSession,eventMemoryRefs(event)):undefined;
- if(memoryPlan)await recallOwnedMemoryRefs(kv,memoryPlan.working,pack,eventMemoryRefs(event));
- const planned=planLabEventArchive(memoryPlan?.working??workingSession);
+ const workspace=new WorldTurnWorkspace(kv,pack,session,expectedRevision);
+ const autonomous=kv.backend==="google-docs"&&config.rpgLabAutonomous&&!isMigration&&!isRollback;
+ await workspace.initialize(event,autonomous);
  // Historical proof is resolved from the immutable campaign journal, never
  // from caller-supplied evidence or only from the bounded active event window.
  let historicProof:LabSession["events"][number]|undefined;
@@ -358,41 +401,28 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
    backupSha256:receipt.sha256,originalHead:existing.value};
   if(receipt.revision!==expectedRevision)throw Error("CHROMA_BACKUP_REVISION_CONFLICT");
  }
+ // Use the original player state / full interval for resource computations.
  const mechanical=kv.backend==="google-docs"&&!isMigration&&!isRollback?
-   resolveLabMechanicalActions(pack,planned.working,event):undefined;
+   resolveLabMechanicalActions(pack,workspace.working,event):undefined;
  if(event.engineActions&&!mechanical)throw Error("LAB_ENGINE_ACTION_BACKEND_REQUIRED");
  const continuous=kv.backend==="google-docs"&&!isMigration&&!isRollback?
-   resolveLabContinuousProcesses(pack,planned.working,mechanical?.event??event,!!mechanical?.receipt.length):undefined;
+   resolveLabContinuousProcesses(pack,workspace.working,mechanical?.event??event,!!mechanical?.receipt.length):undefined;
  const autoInput=continuous?.event??mechanical?.event??event;
- const knownOrigins=new Set(memoryPlan?.rows.map(r=>r.npcId+"|"+memoryOrigin(r.memory))??[]);
- let auto=kv.backend==="google-docs"&&config.rpgLabAutonomous&&!isMigration&&!isRollback?
-   planAutonomousTurn(pack,planned.working,autoInput,knownOrigins):undefined;
- // Archive queries are bounded by proposed relays, not every NPC pair.
- // A listener never receives the same old report just because its active
- // recollection was rotated out of the window.
- for(let i=0;auto?.receipt.relays.length;i++){
-  let duplicate=false;
-  for(const r of auto.receipt.relays){
-   const mem=planned.working.npcs[r.speakerNpcId].memories.find(m=>m.sourceRef===r.sourceMemoryRef)!;
-   const origin=memoryOrigin(mem);
-   if(await knownArchivedOrigin(kv,planned.working,r.listenerNpcId,origin)){
-    knownOrigins.add(r.listenerNpcId+"|"+origin);duplicate=true;
-   }
-  }
-  if(!duplicate)break;
-  if(i>=15){
-   // Exhausted query budget: defer rumor circulation only, preserve other rules.
-   const noRumor={...pack,autonomyRules:{...pack.autonomyRules,publicRumors:undefined,reports:undefined}};
-   auto=planAutonomousTurn(noRumor,planned.working,autoInput,knownOrigins);auto.receipt.deferred++;break;
-  }
-  auto=planAutonomousTurn(pack,planned.working,autoInput,knownOrigins);
- }
+ if(autonomous){await workspace.catchUp(event);await workspace.compact(event);}
+ const auto=autonomous?await workspace.plan(autoInput):undefined;
  if(auto?.receipt.unresolvedProjectIds.length)
   throw Error("LAB_AUTONOMY_PROJECT_NEEDS_RESOLUTION:"+auto.receipt.unresolvedProjectIds.join(","));
  const resolved=auto?.event??continuous?.event??mechanical?.event??event;
- const checked=applyGuardedLabEvent(planned.working,pack,event,expectedRevision,historicProof,receipt,
-  auto?.active||mechanical?.receipt.length||continuous?.receipt.length?{event:resolved,reviewedActors:auto?.receipt.reviewedActors??[]}:undefined);
+ const reviewedActors=[...new Set([...(auto?.receipt.reviewedActors??[]),...workspace.ticks.flatMap(t=>t.receipt.reviewedActors)])];
+ const checked=applyGuardedLabEvent(workspace.playerBefore(),pack,event,expectedRevision,historicProof,receipt,
+  auto?.active||mechanical?.receipt.length||continuous?.receipt.length?{event:resolved,reviewedActors}:undefined,workspace.registry);
  const next=checked.next;
+ const timeline={ticks:workspace.ticks.length,
+  firstSourceRef:workspace.ticks[0]?.event.sourceRef??null,lastSourceRef:workspace.ticks.at(-1)?.event.sourceRef??null,
+  projectTransitions:workspace.ticks.reduce((n,t)=>n+t.receipt.projectIds.length,0),
+  reactions:workspace.ticks.reduce((n,t)=>n+t.receipt.reactionIds.length,0),
+  reports:workspace.ticks.reduce((n,t)=>n+t.receipt.relays.length,0),
+  scheduled:workspace.ticks.reduce((n,t)=>n+t.receipt.scheduledIds.length,0)};
  const huntReceipt=event.playerSystem?.kind==="hunt_batch"?next.player.jinwoo?.lastHuntBatch:undefined;
  if(huntReceipt&&huntReceipt.sourceRef!==event.sourceRef)throw Error("HUNT_RECEIPT_SOURCE_MISMATCH");
  const value=await encodeLabSession(next,pack,expectedRevision+1,kv.backend==="google-docs");
@@ -403,30 +433,29 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   .check({key:archivedLabKey(projectId,sessionId),versionstamp:retired.versionstamp})
   .check({key:refKey,versionstamp:ref.versionstamp})
   .set(key,head)
-  .set(refKey,{revision:expectedRevision+1,event:resolved,...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical: mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{}),...(huntReceipt?{huntReceipt}:{})});
+  .set(refKey,{revision:expectedRevision+1,event:resolved,...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical: mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{}),...(huntReceipt?{huntReceipt}:{}),...(timeline.ticks?{autonomousTimeline:timeline}:{})});
  if(backupEntry)tx=tx.check({key:backupEntry.key,versionstamp:backupEntry.versionstamp})
   .set(backupEntry.key,receipt);
  if(restorePoint&&restoreEntry)tx=tx.check({key:restoreKey,versionstamp:restoreEntry.versionstamp}).set(restoreKey,restorePoint);
- if(planned.archive){
-  const archiveKey=[ROOT,"event_archive",projectId,sessionId,planned.archive.index];
-  tx=tx.set(archiveKey,planned.archive.events);
- }
- if(worldArchive.length)tx=tx.set([ROOT,"world_event_archive",projectId,sessionId,expectedRevision],worldArchive);
- if(memoryPlan?.rows.length)await addMemoryArchiveRows(kv,tx,session,memoryPlan.rows);
- if(memoryPlan?.decisions.length)await addDecisionArchiveRows(kv,tx,session,memoryPlan.decisions);
+ for(const block of workspace.eventBlocks)tx=tx.set([ROOT,"event_archive",projectId,sessionId,block.index],block.events);
+ for(let i=0;i<workspace.worldRows.length;i+=128)tx=tx.set([ROOT,"world_event_archive",projectId,sessionId,expectedRevision,i/128],workspace.worldRows.slice(i,i+128));
+ if(workspace.memoryRows.length)await addMemoryArchiveRows(kv,tx,session,workspace.memoryRows);
+ if(workspace.decisionRows.length)await addDecisionArchiveRows(kv,tx,session,workspace.decisionRows);
+ await appendWorldRegistryArchive(kv,tx,session,workspace.rotated);
+ if(workspace.ticks.length)await workspace.persistTicks(tx);
  const done=await tx.commit();
  if(!done.ok)throw Error("LAB_REVISION_CONFLICT");
  return {ok:true as const,revision:value.revision,projectId,sessionId,
   sourceRef:event.sourceRef,gameClock:next.gameClock,
   rememberedBy:event.observations?.map(x=>x.npcId)??[],legacySaveTouched:false as const,
   roleplayGuardRequired:checked.guardRequired,roleplayGuardVerified:checked.guardVerified,
-  ...(huntReceipt?{huntReceipt}:{}),...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical:mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{})};
+  ...(huntReceipt?{huntReceipt}:{}),...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical:mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{}),...(timeline.ticks?{autonomousTimeline:timeline}:{})};
 }
 
 /** Explicit atomic NPC promotion, with no gameplay event or save migration. */
 export async function promoteLabOriginalNpc(args:LabPromoteOriginalNpcArgs){
  if(!projectRe.test(args.projectId))throw Error("LAB_PROJECT_ID_INVALID");
- const kv=await storage();
+ const kv=await storage(args.projectId);
  await autoSyncGoogleProject(kv,args.projectId);
  return promoteOriginalNpcInKv(kv,args);
 }
@@ -484,17 +513,20 @@ export async function readLabConfirmedEvent(projectId:string,sessionId:string,so
    },recentEvents:loaded.session.events.slice(-12),
    readOnly:true,legacySaveTouched:false};
  }
- const kv=await storage();
- const result=await kv.get<{revision:number;event:LabConfirmedEvent;huntReceipt?:HuntReceipt;importedHistory?:boolean}>([
+ const kv=await storage(projectId);
+ const result=await kv.get<{revision:number;event:LabConfirmedEvent;huntReceipt?:HuntReceipt;importedHistory?:boolean;autonomous?:unknown;mechanical?:unknown;continuous?:unknown;autonomousTimeline?:unknown;internalWorldTick?:boolean}>([
   ROOT,"event_refs",projectId,sessionId,sourceRef]);
  if(!result.value)throw Error("LAB_EVENT_NOT_FOUND");
  return {projectId,sessionId,revision:result.value.revision,
-  event:result.value.event,...(result.value.importedHistory?{importedHistory:true,engineCertified:false}:{}),...(result.value.huntReceipt?{huntReceipt:result.value.huntReceipt}:{}),readOnly:true,legacySaveTouched:false};
+  event:result.value.event,...(result.value.autonomous?{autonomous:result.value.autonomous}:{}),...(result.value.mechanical?{mechanical:result.value.mechanical}:{}),...(result.value.continuous?{continuous:result.value.continuous}:{}),...(result.value.autonomousTimeline?{autonomousTimeline:result.value.autonomousTimeline}:{}),...(result.value.internalWorldTick?{internalWorldTick:true}:{}),...(result.value.importedHistory?{importedHistory:true,engineCertified:false}:{}),...(result.value.huntReceipt?{huntReceipt:result.value.huntReceipt}:{}),readOnly:true,legacySaveTouched:false};
 }
 
 export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLabCampaignEvent,openStorage=storage):Promise<Response>{
  try{
-  const kv=await openStorage(),path=url.pathname;
+  const path=url.pathname;
+  const routeProject=/^\/rpg-lab\/v1\/projects\/([A-Za-z0-9_-]{3,64})(?:\/|$)/.exec(path)?.[1];
+  if(routeProject&&req.method!=="GET")rejectReservedProject(routeProject);
+  const kv=await openStorage(routeProject);
   if(path==="/rpg-lab/v1/docs-probe"&&req.method==="POST"){
    if(kv.backend!=="google-docs"||!config.rpgLabDocsMigrationEnabled||!config.allowWrites)
     throw Error("LAB_DOCS_MIGRATION_DISABLED");
@@ -561,7 +593,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
    return reply({email:config.google.email,role:"reader (source folders), editor (dedicated save Docs)",sharingInstruction:"Share only dedicated source folders and configured save documents; never share entire Drive"});
   if(path==="/rpg-lab/v1/projects"&&req.method==="GET"){
    const projects:unknown[]=[];
-   for await(const e of kv.list<LabStored>({prefix:[ROOT,"projects"]},{limit:50})){
+   for(const backend of openStorage===storage?await inventoryStorages():[kv])for await(const e of backend.list<LabStored>({prefix:[ROOT,"projects"]},{limit:50})){
     projects.push({projectId:e.value.projectId??e.value.pack?.projectId,worldId:e.value.worldId??e.value.pack?.worldId,revision:e.value.revision,updatedAt:e.value.updatedAt});
    }
    return reply({schema:"RPG_LAB_PROJECT_INDEX_V1",projects});
@@ -610,6 +642,15 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
      archived:Boolean(marker.value)});
    }
    return reply({schema:"RPG_LAB_SESSION_INDEX_V1",projectId,sessions});
+  }
+  const registryPath=/^\/rpg-lab\/v1\/projects\/([A-Za-z0-9_-]{3,64})\/sessions\/([A-Za-z0-9_-]{3,64})\/world-registry$/.exec(path);
+  if(registryPath&&req.method==="GET"){
+   const [_,projectId,sessionId]=registryPath,loaded=await loadLabSessionFromKv(projectId,sessionId);
+   const id=url.searchParams.get("id"),kind=url.searchParams.get("kind");
+   if(!id||!["fact","project"].includes(kind??""))throw Error("LAB_WORLD_ARCHIVE_RECALL_ID_REQUIRED");
+   const result=await recallWorldRegistry(kv,loaded.session,kind==="fact"?[id]:[],kind==="project"?[id]:[]);
+   return reply({schema:"RPG_LAB_WORLD_REGISTRY_LOOKUP_V1",projectId,sessionId,revision:loaded.sessionRevision,
+    gmOnly:true,readOnly:true,record:kind==="fact"?result.facts[id]??null:result.projects[id]??null});
   }
   const playerHudPath=/^\/rpg-lab\/v1\/projects\/([A-Za-z0-9_-]{3,64})\/sessions\/([A-Za-z0-9_-]{3,64})\/player-hud$/.exec(path);
   if(playerHudPath&&req.method==="GET"){
@@ -716,6 +757,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
    if(req.method==="PUT"){
     const data=await limited(req);if(!obj(data))throw Error("LAB_SESSION_BODY_REQUIRED");
     if(!Number.isSafeInteger(data.expectedRevision)||data.expectedRevision!==(current.value?.revision??0))throw Error("LAB_REVISION_CONFLICT");
+    if(!current.value)requireDocsForCreation(kv);
     const pack=await decodeLabPack(packEntry.value);
     const session=validateLabSession(data.session as LabSession,pack);
     const previous=current.value?
@@ -765,6 +807,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
    const binding=await kv.get(["rpg-lab-v1","google_bindings",projectId]);
    if(binding.value)throw Error("LAB_DRIVE_CONTROLLED_EDIT_IN_GOOGLE");
    const current=await kv.get<LabStored>(kvKey);
+   if(!current.value)requireDocsForCreation(kv);
    const expected=data.expectedRevision;
    if(typeof expected!=="number"||!Number.isSafeInteger(expected)||expected<0||expected!==(current.value?.revision??0))throw Error("LAB_REVISION_CONFLICT");
    let pack:LabPack;
@@ -774,7 +817,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
     pack=validateLabPack(data.pack as LabPack);
    }
    if(pack.projectId!==projectId)throw Error("LAB_PROJECT_MISMATCH");
-   const value=await encodeLabPack(pack,(current.value?.revision??0)+1,kv.backend==="google-docs");
+   const value=await encodeLabPack(defaultDocsPolicy(pack,kv),(current.value?.revision??0)+1,kv.backend==="google-docs");
    const commit=await kv.atomic().check({key:kvKey,versionstamp:current.versionstamp}).set(kvKey,value).commit();
    if(!commit.ok)throw Error("LAB_REVISION_CONFLICT");
    return reply({ok:true,projectId,revision:value.revision,updatedAt:value.updatedAt,saved:true,legacySaveTouched:false});

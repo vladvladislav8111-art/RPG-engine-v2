@@ -407,8 +407,8 @@ function buildServer() {
       if(config.runtimeMaintenance)return toolJson({ok:true,engineVersion:RULESET_VERSION,saveId:"LAB-MAINTENANCE",
        writesEnabled:false,runtimeControl:config.runtimeControl});
       if(config.legacyRuntimeDisabled)return toolJson({ok:true,engineVersion:RULESET_VERSION,
-       saveId:config.rpgLabStorage==="google-docs"?"LAB-DOCS":"LAB-PREPARE",worldTime:null,sceneId:null,locationId:null,
-       storage:config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,runtimeControl:config.runtimeControl,
+       saveId:config.rpgLabStorage==="google-docs"||config.rpgLabRequireDocsForNew?"LAB-DOCS":"LAB-PREPARE",worldTime:null,sceneId:null,locationId:null,
+       storage:config.rpgLabRequireDocsForNew?"mixed":config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,runtimeControl:config.runtimeControl,
        rawCommitsEnabled:false,worldSimulationV3:"READ_ONLY_PROPOSALS"});
       const state = await sheetsBatchGet(config.files.TEMP_RUNTIME, [
         "CONTROL!B2",
