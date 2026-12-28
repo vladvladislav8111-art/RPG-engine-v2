@@ -299,3 +299,69 @@ Deno.test("Docs stores valid large world packs without the legacy per-value KV g
  const got=await db.get<import("../src/rpg_lab_v1/storage_codec.ts").LabStored>(["rpg-lab-v1","projects","alpha"]);
  assert.deepEqual(await decodeLabPack(got.value!),pack);assert.equal(f.writes,1);
 });
+
+Deno.test("Private control manifest: pinned stage, explicit complete plan, preview isolation",async()=>{
+ const {parseControlManifest,managedProduction}=await import("../src/rpg_lab_v1/runtime_control_manifest.ts");
+ const {checkpointTextHash}=await import("../src/rpg_lab_v1/checkpoint_import.ts");
+ const base={schema:"RPG_LAB_RUNTIME_CONTROL_V1",generation:1,phase:"prepare",
+  stage:{head:"doc-stage-001",archives:[]},projects:{},archives:{},kvProjects:[],checkpoints:[],requiredNarrativeProjects:["alpha"],freezeNotBefore:null};
+ const hash=await checkpointTextHash(base.stage.head);
+ assert.equal((await parseControlManifest(JSON.stringify(base),hash)).phase,"prepare");
+ await assert.rejects(parseControlManifest(JSON.stringify({...base,stage:{head:"doc-wrong-001",archives:[]}}),hash),/CONTROL_INVALID/);
+ await assert.rejects(parseControlManifest(JSON.stringify({...base,phase:"freeze"}),hash),/PLAN_INCOMPLETE/);
+ assert.equal(managedProduction("production","true"),true);
+ assert.equal(managedProduction("preview/xyz","true"),false);
+ assert.equal(managedProduction("git-branch/main","true"),false);
+ assert.equal(managedProduction("production",""),false);
+});
+Deno.test("Managed control proves actual storage interface, copies pack-only KV, gates freeze, and never falls back after activation",async()=>{
+ const {ManagedRuntimeControl}=await import("../src/rpg_lab_v1/runtime_control.ts");
+ const {parseControlManifest}=await import("../src/rpg_lab_v1/runtime_control_manifest.ts");
+ const {checkpointTextHash}=await import("../src/rpg_lab_v1/checkpoint_import.ts");
+ const f=new Fake();f.add("doc-stage-001","labcore-stage");f.add("doc-alpha-target","alpha");f.add("doc-legacy-one","alpha");
+ const stage=new GoogleDocsLabStorage({"labcore-stage":"doc-stage-001"},f);
+ const target=new GoogleDocsLabStorage({alpha:"doc-alpha-target"},f);
+ const source=new GoogleDocsLabStorage({alpha:"doc-legacy-one"},f);
+ await source.set(["rpg-lab-v1","projects","alpha"],{revision:3,data:"complete existing pack"});
+ await source.set(["rpg-lab-v1","event_refs","alpha","history","event1"],{revision:2,data:"old"});
+ let now=Date.now(),opens=0,broken=false;
+ let manifest:import("../src/rpg_lab_v1/runtime_control_manifest.ts").ControlManifest={
+  schema:"RPG_LAB_RUNTIME_CONTROL_V1",generation:1,phase:"prepare",stage:{head:"doc-stage-001",archives:[]},
+  projects:{alpha:"doc-alpha-target"},archives:{},kvProjects:[{projectId:"alpha",packRevision:3,sessions:[]}],
+  checkpoints:[],requiredNarrativeProjects:[],freezeNotBefore:null};
+ const pin=await checkpointTextHash(manifest.stage.head);
+ const c=new ManagedRuntimeControl({load:async()=>{if(broken)throw Error("LAB_CONTROL_DRIVE_HTTP_429");
+  return parseControlManifest(JSON.stringify(manifest),pin)},stage:()=>stage,project:()=>target,
+  openLegacy:async()=>{opens++;return {db:source,close:()=>{}}},source:async()=>"",now:()=>now,writesAllowed:()=>true});
+ await c.tick();
+ assert.equal((await c.overlay()).runtimeMaintenance,false);
+ assert.equal((await c.overlay()).runtimeControl?.stageVerified,true);
+ assert.equal((await target.get(["rpg-lab-v1","projects","alpha"])).value,null);
+ manifest={...manifest,generation:2,phase:"freeze",freezeNotBefore:new Date(now).toISOString()};
+ now+=6000;assert.equal((await c.overlay()).runtimeMaintenance,true);await c.tick();
+ assert.equal((await target.get(["rpg-lab-v1","projects","alpha"])).value,null);
+ now+=121000;await c.tick();
+ assert.deepEqual((await target.get(["rpg-lab-v1","projects","alpha"])).value,{revision:3,data:"complete existing pack"});
+ assert.equal((await c.overlay()).runtimeControl?.readyToActivate,true);
+ assert.equal((await c.overlay()).runtimeMaintenance,true);
+ manifest={...manifest,generation:3,phase:"active"};now+=6000;
+ const a=await c.overlay();assert.equal(a.rpgLabStorage,"google-docs");assert.equal(a.legacyRuntimeDisabled,true);assert.equal(a.runtimeMaintenance,false);
+ const before=opens;await c.tick();assert.equal(opens,before);
+ manifest={...manifest,generation:4,phase:"prepare"};now+=6000;
+ assert.equal((await c.overlay()).runtimeMaintenance,true);await c.tick();assert.equal(opens,before);
+ broken=true;now+=6000;const b=await c.overlay();assert.equal(b.runtimeMaintenance,true);assert.equal(b.allowWrites,false);
+});
+Deno.test("Control overlays are isolated between concurrent requests and never mutate base config",async()=>{
+ const {withRuntimeControl}=await import("../src/runtime_control_scope.ts");
+ const {config}=await import("../src/config.ts");
+ const before=config.rpgLabStorage;
+ await Promise.all([
+  withRuntimeControl({runtimeMaintenance:false,runtimeControl:{phase:"active"},rpgLabStorage:"google-docs"},async()=>{
+   await Promise.resolve();assert.equal(config.rpgLabStorage,"google-docs");assert.equal(config.runtimeControl?.phase,"active");
+  }),
+  withRuntimeControl({runtimeMaintenance:true,runtimeControl:{phase:"freeze"},allowWrites:false},async()=>{
+   await Promise.resolve();assert.equal(config.rpgLabStorage,before);assert.equal(config.runtimeMaintenance,true);assert.equal(config.allowWrites,false);
+  })
+ ]);
+ assert.equal(config.rpgLabStorage,before);assert.equal(config.runtimeControl,null);
+});

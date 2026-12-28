@@ -55,12 +55,17 @@ async function handleRequestScoped(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const pathname = url.pathname;
   try {
+    if(config.runtimeMaintenance){
+      if(!authorized(req))return json({error:"unauthorized"},401);
+      if(pathname==="/health"&&req.method==="GET")return json({ok:true,saveId:"LAB-MAINTENANCE",writesEnabled:false,runtimeControl:config.runtimeControl});
+      if(pathname!=="/mcp")return json({error:"LAB_MIGRATION_MAINTENANCE",runtimeControl:config.runtimeControl},503);
+    }
     if(config.legacyRuntimeDisabled){
       if(pathname==="/"&&req.method==="GET")return json({service:"RPG Lab",status:"ready",storage:config.rpgLabStorage,legacyRuntimeDisabled:true});
       if(pathname==="/health"&&req.method==="GET"){
         if(!authorized(req))return json({error:"unauthorized"},401);
         return json({ok:true,engineVersion:RULESET_VERSION,saveId:"LAB-DOCS",worldTime:null,sceneId:null,locationId:null,
-          storage:config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,rawCommitsEnabled:false,
+          storage:config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,rawCommitsEnabled:false,runtimeControl:config.runtimeControl,
           worldSimulationV3:"READ_ONLY_PROPOSALS"});
       }
       if(!(pathname==="/mcp"||pathname.startsWith("/rpg-lab/v1/")||pathname==="/simulate/world-v3"||pathname==="/rng/int"))
@@ -402,6 +407,7 @@ async function handleRequestScoped(req: Request): Promise<Response> {
       return json({
         ok: true,
         engineVersion: RULESET_VERSION,
+        runtimeControl:config.runtimeControl,
         runtime: config.runtime,
         hudUiVersion: HUD_UI_VERSION,
         writesEnabled: config.allowWrites,

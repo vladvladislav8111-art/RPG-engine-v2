@@ -44,13 +44,17 @@ import {
 const ROOT="rpg-lab-v1";
 let kvPromise:Promise<Deno.Kv>|undefined;
 let docsStorage:GoogleDocsLabStorage|undefined;
+let docsStorageSignature="";
 const reply=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}});
 const keyOf=(id:string)=>([ROOT,"projects",id] as const);
 export async function storage():Promise<LabStorage>{
  if(config.rpgLabStorage==="google-docs"){
   const map=parseLabDocsMap(config.rpgLabDocsMap);
-  docsStorage??=new GoogleDocsLabStorage(map,new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites,
-   parseLabDocsArchiveMap(config.rpgLabDocsArchiveMap,map));
+  const signature=JSON.stringify([config.rpgLabDocsMap,config.rpgLabDocsArchiveMap,config.allowWrites]);
+  if(!docsStorage||docsStorageSignature!==signature){
+   docsStorage=new GoogleDocsLabStorage(map,new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites,
+    parseLabDocsArchiveMap(config.rpgLabDocsArchiveMap,map));docsStorageSignature=signature;
+  }
   return docsStorage;
  }
  if(config.rpgLabStorage!=="kv")throw Error("LAB_STORAGE_BACKEND_INVALID");

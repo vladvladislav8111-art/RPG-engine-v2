@@ -111,3 +111,30 @@ export async function importReconciledCheckpoint(target:LabStorage,projectId:str
   return {...receipt,imported:true,dryRun:false,verified:true};
  });
 }
+
+/** Managed migration resume: verify the exact imported package and source
+ * receipts instead of overwriting an existing campaign after a restart. */
+export async function verifyReconciledCheckpoint(target:LabStorage,projectId:string,bundleId:string,
+ expectedSha256:string,read:CheckpointReader){
+ return withLabDocsScope(async()=>{
+  const text=await read(bundleId);
+  if(await checkpointTextHash(text)!==expectedSha256)throw Error("LAB_CHECKPOINT_BUNDLE_CHANGED");
+  const b=decodeBundle(text,projectId);
+  if(b.sources.some(s=>s.documentId===bundleId))throw Error("LAB_CHECKPOINT_SOURCE_INVALID");
+  for(const s of b.sources)if(await checkpointTextHash(await read(s.documentId))!==s.sha256)throw Error("LAB_CHECKPOINT_SOURCE_CHANGED");
+  const p=await target.get<LabStored>([ROOT,"projects",projectId]);
+  const s=await target.get<LabSessionStored>([ROOT,"sessions",projectId,b.sessionId]);
+  const receipt=await target.get<{bundleSha256:string;packSha256:string;sessionSha256:string}>([ROOT,"checkpoint_imports",projectId,b.sessionId]);
+  if(!p.value||!s.value||!receipt.value||receipt.value.bundleSha256!==expectedSha256||
+    p.value.revision!==1||s.value.revision!==1||
+    await migrationStateHash(await decodeLabPack(p.value))!==await migrationStateHash(b.pack)||
+    await migrationStateHash(await decodeLabSession(s.value,b.pack))!==await migrationStateHash(b.session))
+   throw Error("LAB_CHECKPOINT_READBACK_FAILED");
+  for(const ref of b.historicalSourceRefs){
+   const old=await target.get<{importedHistory?:boolean;event?:{gmConfirmed?:boolean;sourceRef?:string}}>([ROOT,"event_refs",projectId,b.sessionId,ref]);
+   if(old.value?.importedHistory!==true||old.value.event?.gmConfirmed!==false||old.value.event?.sourceRef!==ref)
+    throw Error("LAB_CHECKPOINT_HISTORY_READBACK_FAILED");
+  }
+  return {projectId,sessionId:b.sessionId,checkpointRef:b.checkpointRef,gameClock:b.session.gameClock,verified:true};
+ });
+}

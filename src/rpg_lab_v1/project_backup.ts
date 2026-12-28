@@ -111,3 +111,51 @@ async function restoreDocsScoped(target:LabStorage,snapshot:ProjectBackup){
  }
  return {verified:true,revision:snapshot.revision,entries:snapshot.entries.length,sourceSha256:snapshot.sha256};
 }
+
+/** Managed migration reads all project rows, including pack-only projects.
+ * It does not expose private content to health or write the legacy store. */
+export async function collectFrozenProjectRows(source:LabStorage,projectId:string){
+ if(!/^[A-Za-z0-9_-]{3,64}$/.test(projectId))throw Error("BACKUP_SCOPE_INVALID");
+ const collect=async()=>{
+  const rows:{key:(string|number)[];value:Wire;versionstamp:string}[]=[];
+  for await(const row of source.list({prefix:[ROOT]},{consistency:"strong"})){
+   if(row.key[2]!==projectId)continue;
+   if(row.key.some(k=>typeof k!=="string"&&typeof k!=="number"))throw Error("BACKUP_KEY_TYPE_UNSUPPORTED");
+   rows.push({key:row.key as (string|number)[],value:wire(row.value),versionstamp:row.versionstamp});
+  }
+  return rows.sort((a,b)=>JSON.stringify(a.key).localeCompare(JSON.stringify(b.key)));
+ };
+ const rows=await collect();
+ if(JSON.stringify(rows)!==JSON.stringify(await collect()))throw Error("BACKUP_CONCURRENT_CHANGE");
+ if(!rows.some(r=>JSON.stringify(r.key)===JSON.stringify([ROOT,"projects",projectId])))
+  throw Error("BACKUP_HEAD_OR_PROJECT_MISSING");
+ return rows;
+}
+/** Idempotent exact copy, never overwrites a nonmatching target. One project
+ * target only, all history included. Readback is checked against frozen source. */
+export async function copyFrozenProjectToDocs(source:LabStorage,target:LabStorage,projectId:string){
+ return withLabDocsScope(async()=>{
+  if(target.backend!=="google-docs"||!target.assertEmptyProject)throw Error("BACKUP_DOCS_TARGET_REQUIRED");
+  const rows=await collectFrozenProjectRows(source,projectId);
+  const targetRows=async()=>{
+   const out:{key:(string|number)[];value:Wire}[]=[];
+   for await(const row of target.list({prefix:[ROOT]},{consistency:"strong"})){
+    if(row.key[2]!==projectId)throw Error("BACKUP_SCOPE_INVALID");
+    out.push({key:row.key as (string|number)[],value:wire(row.value)});
+   }
+   return out.sort((a,b)=>JSON.stringify(a.key).localeCompare(JSON.stringify(b.key)));
+  };
+  const expected=rows.map(({key,value})=>({key,value}));
+  const existing=await targetRows();
+  let copied=false;
+  if(!existing.length){
+   await target.assertEmptyProject(projectId);
+   const tx=target.atomic();for(const row of rows)tx.check({key:row.key,versionstamp:null}).set(row.key,unwire(row.value));
+   if(!(await tx.commit()).ok)throw Error("BACKUP_DOCS_CAS_CONFLICT");
+   copied=true;
+  }
+  if(JSON.stringify(await targetRows())!==JSON.stringify(expected))throw Error("BACKUP_DOCS_TARGET_MISMATCH");
+  if(JSON.stringify(await collectFrozenProjectRows(source,projectId))!==JSON.stringify(rows))throw Error("BACKUP_CONCURRENT_CHANGE");
+  return {projectId,verified:true,copied,entries:rows.length,sha256:await digest(expected)};
+ });
+}

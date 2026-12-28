@@ -404,9 +404,11 @@ function buildServer() {
       },
     },
     async () => {
+      if(config.runtimeMaintenance)return toolJson({ok:true,engineVersion:RULESET_VERSION,saveId:"LAB-MAINTENANCE",
+       writesEnabled:false,runtimeControl:config.runtimeControl});
       if(config.legacyRuntimeDisabled)return toolJson({ok:true,engineVersion:RULESET_VERSION,
        saveId:"LAB-DOCS",worldTime:null,sceneId:null,locationId:null,
-       storage:config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,
+       storage:config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,runtimeControl:config.runtimeControl,
        rawCommitsEnabled:false,worldSimulationV3:"READ_ONLY_PROPOSALS"});
       const state = await sheetsBatchGet(config.files.TEMP_RUNTIME, [
         "CONTROL!B2",
@@ -418,6 +420,7 @@ function buildServer() {
         ok: true,
         engineVersion: RULESET_VERSION,
         architectureVersion: "world-automation-v2",
+        runtimeControl:config.runtimeControl,
         bridgeIntegration:bridgeFeatureStatus(),
         worldSimulationV3: config.worldSimV3Enabled ? "READ_ONLY_PROPOSALS" : "DISABLED",
         hudUiVersion: HUD_UI_VERSION,
@@ -431,6 +434,7 @@ function buildServer() {
     },
   );
 
+  if(config.runtimeMaintenance)return server;
   if(!config.legacyRuntimeDisabled){
   server.registerTool(
     "get_turn_context",
@@ -1065,6 +1069,27 @@ function buildServer() {
 const mcpHandler = createMcpHandler(() => buildServer());
 
 export async function handleMcp(request: Request): Promise<Response> {
+  if((config.runtimeMaintenance||config.legacyRuntimeDisabled)&&request.method==="POST"){
+    // Also guard the transport: an already-initialized client cannot invoke a
+    // formerly registered write tool after the migration fence is set.
+    const allowed=(m:unknown)=>{
+      if(!m||typeof m!=="object"||Array.isArray(m))return false;
+      const call=m as {method?:string;params?:{name?:string}};
+      const name=call.params?.name??"";
+      const safeTool=config.runtimeMaintenance?name==="runtime_health":
+       name==="runtime_health"||name==="simulate_world_v3"||name==="rng_int"||
+       ["rpg_lab_campaign_inventory","rpg_lab_archive_campaigns","rpg_lab_install_danmachi_world",
+        "rpg_lab_story_paths","rpg_lab_player_fog","rpg_lab_create_campaign","rpg_lab_read_event",
+        "rpg_lab_read_session","rpg_runtime_guide","rpg_lab_world_cycle","rpg_lab_scene_context",
+        "rpg_lab_mention_context","rpg_lab_promote_original_npc","rpg_lab_review_narration","rpg_lab_commit_event"].includes(name);
+      return ["initialize","notifications/initialized","ping","tools/list","resources/list","resources/templates/list","prompts/list"].includes(call.method??"")||
+       call.method==="tools/call"&&safeTool;
+    };
+    let message:unknown;
+    try{message=await request.clone().json();}catch{return Response.json({error:"LAB_MIGRATION_MAINTENANCE"}, {status:503});}
+    if(!(Array.isArray(message)?message.length>0&&message.every(allowed):allowed(message)))
+     return Response.json({error:config.runtimeMaintenance?"LAB_MIGRATION_MAINTENANCE":"LEGACY_RUNTIME_DISABLED"},{status:config.runtimeMaintenance?503:410});
+  }
   return await mcpHandler.fetch(request);
 }
 

@@ -1,3 +1,4 @@
+import {runtimeControlValue} from "./runtime_control_scope.ts";
 import type { DocKey } from "./types.ts";
 import { resolveTestDoc } from "./preview_test_storage.ts";
 
@@ -19,7 +20,9 @@ const legacyDisabled=(rawEnv("RPG_LEGACY_RUNTIME_DISABLED")??"false").toLowerCas
 const legacyFile=(name:string)=>legacyDisabled?"":env(name);
 const runtime = (globalThis as unknown as { Deno?: unknown }).Deno ? "deno" : "node";
 
-export const config = {
+const baseConfig = {
+  runtimeMaintenance:false,
+  runtimeControl:null as Record<string,unknown>|null,
   runtime,
   port: Number(rawEnv("PORT") ?? "8000"),
   apiKey: env("RUNTIME_API_KEY"),
@@ -66,3 +69,8 @@ export const config = {
   } satisfies Record<DocKey | "TEMP_RUNTIME" | "GM_PREGEN", string>,
 };
 
+
+// Only the explicitly typed, request-local keys can be overridden. Secrets and file IDs are never read from a manifest.
+export const config=new Proxy(baseConfig,{get(target,key,receiver){
+ const controlled=runtimeControlValue(key);return controlled===undefined?Reflect.get(target,key,receiver):controlled;
+}});
