@@ -23,6 +23,7 @@ import {
   PREVIEW_KV_SETUP_PAGE, isPreviewTimeline, previewKvGateChecks,
 } from "./preview_kv_probe.ts";
 import { simulateWorldV3BatchLive } from "./world_sim_v3/live_gateway.ts";
+import {withLabDocsScope} from "./rpg_lab_v1/google_docs_storage.ts";
 import {handleRpgLabHttp} from "./rpg_lab_v1/http.ts";
 import {ORARIO_PLAYER_RELEASE} from "./rpg_lab_v1/orario_release.ts";
 import {RPG_LAB_UI_V1} from "./rpg_lab_v1/ui.ts";
@@ -47,10 +48,24 @@ async function body<T>(req: Request): Promise<T> {
   return await req.json() as T;
 }
 
-export async function handleHttpRequest(req: Request): Promise<Response> {
+export function handleHttpRequest(req:Request):Promise<Response>{
+ return withLabDocsScope(()=>handleRequestScoped(req));
+}
+async function handleRequestScoped(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const pathname = url.pathname;
   try {
+    if(config.legacyRuntimeDisabled){
+      if(pathname==="/"&&req.method==="GET")return json({service:"RPG Lab",status:"ready",storage:config.rpgLabStorage,legacyRuntimeDisabled:true});
+      if(pathname==="/health"&&req.method==="GET"){
+        if(!authorized(req))return json({error:"unauthorized"},401);
+        return json({ok:true,engineVersion:RULESET_VERSION,saveId:"LAB-DOCS",worldTime:null,sceneId:null,locationId:null,
+          storage:config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,rawCommitsEnabled:false,
+          worldSimulationV3:"READ_ONLY_PROPOSALS"});
+      }
+      if(!(pathname==="/mcp"||pathname.startsWith("/rpg-lab/v1/")||pathname==="/simulate/world-v3"||pathname==="/rng/int"))
+        return json({error:"LEGACY_RUNTIME_DISABLED"},410);
+    }
     if (pathname === "/" && req.method === "GET") {
       let googleConnected = false;
       try {
@@ -430,3 +445,4 @@ export async function handleHttpRequest(req: Request): Promise<Response> {
     return json({ error: error instanceof Error ? error.message : String(error) }, 400);
   }
 }
+

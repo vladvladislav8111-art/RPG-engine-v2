@@ -1,3 +1,5 @@
+import {withLabDocsScope} from "./google_docs_storage.ts";
+import type {LabStorage} from "./lab_storage.ts";
 /** Consistent read-only project export. Restores ONLY into an empty sandbox KV.
  * Operator must separately arrange durable encrypted storage and a production
  * rollback. This does not certify a live backup merely because unit tests pass.
@@ -12,7 +14,7 @@ function wire(value:unknown):Wire{
  }
  if(value instanceof Uint8Array)return {type:"bytes",data:Array.from(value)};
  if(Array.isArray(value))return {type:"array",data:value.map(wire)};
- if(typeof value==="object"&&Object.getPrototypeOf(value)===Object.prototype)
+ if(typeof value==="object"&&[Object.prototype,null].includes(Object.getPrototypeOf(value)))
   return {type:"object",data:Object.fromEntries(Object.entries(value).map(([k,v])=>[k,wire(v)]))};
  throw Error("BACKUP_UNSUPPORTED_VALUE");
 }
@@ -31,14 +33,14 @@ async function digest(value:unknown){
 }
 export type ProjectBackup={schema:"LAB_PROJECT_BACKUP_V1";projectId:string;sessionId:string;
  revision:number;createdAt:string;entries:{key:string[]| (string|number)[];value:Wire;versionstamp:string}[];sha256:string};
-export async function exportLabProjectBackup(kv:Deno.Kv,projectId:string,sessionId:string):Promise<ProjectBackup>{
+export async function exportLabProjectBackup(kv:LabStorage,projectId:string,sessionId:string):Promise<ProjectBackup>{
  if(!/^[A-Za-z0-9_-]{3,64}$/.test(projectId)||!/^[A-Za-z0-9_-]{3,64}$/.test(sessionId))throw Error("BACKUP_SCOPE_INVALID");
  const collect=async()=>{
   const out:ProjectBackup["entries"]=[];
   for await(const row of kv.list({prefix:[ROOT]},{consistency:"strong"})){
    // Include every key mentioning this project: pack, all sessions, chunks,
    // immutable event_refs, event_archive, NPC promotion/source bindings.
-   if(!row.key.includes(projectId))continue;
+   if(row.key[2]!==projectId)continue;
    if(row.key.some(x=>typeof x!=="string"&&typeof x!=="number"))throw Error("BACKUP_KEY_TYPE_UNSUPPORTED");
    out.push({key:row.key as (string|number)[],value:wire(row.value),versionstamp:row.versionstamp});
   }
@@ -61,7 +63,7 @@ export async function validateProjectBackup(snapshot:ProjectBackup){
     sha256!==await digest(body))throw Error("BACKUP_DIGEST_MISMATCH");
  const keys=new Set<string>();
  for(const row of snapshot.entries){
-  if(row.key[0]!==ROOT||!row.key.includes(snapshot.projectId)||keys.has(JSON.stringify(row.key)))throw Error("BACKUP_SCOPE_INVALID");
+  if(row.key[0]!==ROOT||row.key[2]!==snapshot.projectId||keys.has(JSON.stringify(row.key)))throw Error("BACKUP_SCOPE_INVALID");
   keys.add(JSON.stringify(row.key));unwire(row.value);
  }
  for(const key of [[ROOT,"projects",snapshot.projectId],[ROOT,"sessions",snapshot.projectId,snapshot.sessionId]])
@@ -83,4 +85,29 @@ export async function restoreProjectBackupToEmptyKv(kv:Deno.Kv,snapshot:ProjectB
   if(JSON.stringify(wire(got.value))!==JSON.stringify(row.value))throw Error("BACKUP_RESTORE_READBACK_FAILED");
  }
  return {verified:true,revision:snapshot.revision,entries:snapshot.entries.length};
+}
+
+
+/** One atomic copy into a dedicated EMPTY Google Doc. No KV deletion, no
+ * automatic migration on reads. Freeze legacy writers before exporting. */
+export function restoreProjectBackupToDocs(target:LabStorage,snapshot:ProjectBackup){
+ return withLabDocsScope(()=>restoreDocsScoped(target,snapshot));
+}
+async function restoreDocsScoped(target:LabStorage,snapshot:ProjectBackup){
+ await validateProjectBackup(snapshot);
+ if(target.backend!=="google-docs"||!target.assertEmptyProject)throw Error("BACKUP_DOCS_TARGET_REQUIRED");
+ await target.assertEmptyProject(snapshot.projectId);
+ for(const row of snapshot.entries){
+  const existing=await target.get(row.key);
+  if(existing.versionstamp!==null)throw Error("BACKUP_DOCS_TARGET_NOT_EMPTY");
+ }
+ const tx=target.atomic();
+ for(const row of snapshot.entries)tx.check({key:row.key,versionstamp:null}).set(row.key,unwire(row.value));
+ const result=await tx.commit();
+ if(!result.ok)throw Error("BACKUP_DOCS_CAS_CONFLICT");
+ for(const row of snapshot.entries){
+  const actual=await target.get(row.key);
+  if(JSON.stringify(wire(actual.value))!==JSON.stringify(row.value))throw Error("BACKUP_DOCS_READBACK_FAILED");
+ }
+ return {verified:true,revision:snapshot.revision,entries:snapshot.entries.length,sourceSha256:snapshot.sha256};
 }

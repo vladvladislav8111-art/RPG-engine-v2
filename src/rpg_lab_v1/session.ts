@@ -19,7 +19,7 @@ import {validateLabStoryState,type LabStoryState} from "./story_consequences.ts"
 import {validateLabNpcMood,validateLabWorldProject,validateLabNpcDecision,
  type LabNpcMood,type LabWorldProject,type LabNpcDecision} from "./living_world.ts";
 export type LabMemory={sourceRef:string;summary:string;learnedAt:string;knownBy:string[];
-  eventTime?:string;locationId?:string;channel?:string;sourceActor?:string;relayedSourceRef?:string;
+  eventTime?:string;locationId?:string;channel?:string;sourceActor?:string;relayedSourceRef?:string;originSourceRef?:string;
   confidence?:string;salience?:string;privacy?:string;perceivedFact?:string;
  };
 /** Permanent player-identity cues, NOT automatic awareness in every NPC.
@@ -218,6 +218,7 @@ export function validateLabSession(s:LabSession,pack:LabPack):LabSession{
    for(const field of ["eventTime","sourceActor","confidence","salience","privacy","channel"] as const)
     if(mem[field]!==undefined&&!txt(mem[field],150))throw Error("LAB_SESSION_MEMORY_META_INVALID");
    if(mem.locationId!==undefined&&!id(mem.locationId))throw Error("LAB_SESSION_MEMORY_LOCATION_INVALID");
+   if(mem.originSourceRef!==undefined&&!id(mem.originSourceRef))throw Error("LAB_SESSION_MEMORY_ORIGIN_INVALID");
    if(mem.relayedSourceRef!==undefined&&!id(mem.relayedSourceRef))throw Error("LAB_SESSION_MEMORY_RELAY_INVALID");
    if(mem.perceivedFact!==undefined&&!txt(mem.perceivedFact,600))throw Error("LAB_SESSION_MEMORY_PERCEPTION_INVALID");
   }
@@ -293,3 +294,4 @@ export function withSessionDefaults(jobs:LabJob[],session:LabSession):LabJob[]{
   return {...job,args};
  });
 }
+

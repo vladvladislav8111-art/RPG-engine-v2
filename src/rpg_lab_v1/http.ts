@@ -1,3 +1,9 @@
+import {exportLabProjectBackup,restoreProjectBackupToDocs} from "./project_backup.ts";
+import {resolveLabMechanicalActions} from "./mechanical_actions.ts";
+import {planAutonomousTurn} from "./autonomous_turn.ts";
+import {GoogleDocsLabStorage,GoogleDocsApiTransport,parseLabDocsMap} from "./google_docs_storage.ts";
+import {getGoogleAccessToken} from "../auth.ts";
+import type {LabStorage} from "./lab_storage.ts";
 import {receiptForVerifiedSnapshot,migrationStateHash} from "./verified_chroma_backup.ts";
 import type {MigrationRestorePoint} from "./migration_restore_point.ts";
 import {requireMigrationReceipt,type MigrationBackupReceipt} from "./migration_receipt.ts";
@@ -32,9 +38,16 @@ import {
 } from "./google_sync.ts";
 const ROOT="rpg-lab-v1";
 let kvPromise:Promise<Deno.Kv>|undefined;
+let docsStorage:GoogleDocsLabStorage|undefined;
 const reply=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}});
 const keyOf=(id:string)=>([ROOT,"projects",id] as const);
-async function storage():Promise<Deno.Kv>{
+export async function storage():Promise<LabStorage>{
+ if(config.rpgLabStorage==="google-docs"){
+  docsStorage??=new GoogleDocsLabStorage(parseLabDocsMap(config.rpgLabDocsMap),
+   new GoogleDocsApiTransport(getGoogleAccessToken),config.allowWrites);
+  return docsStorage;
+ }
+ if(config.rpgLabStorage!=="kv")throw Error("LAB_STORAGE_BACKEND_INVALID");
  if(!config.enableKv)throw Error("LAB_KV_DISABLED");
  kvPromise??=Deno.openKv();return await kvPromise;
 }
@@ -93,7 +106,7 @@ export async function archiveLabCampaigns(targets:LabArchiveTarget[],reason:stri
  const kv=await storage();
  return archiveLabCampaignsInKv(kv,targets,reason);
 }
-export async function archiveLabCampaignsInKv(kv:Deno.Kv,targets:LabArchiveTarget[],reason:string){
+export async function archiveLabCampaignsInKv(kv:LabStorage,targets:LabArchiveTarget[],reason:string){
  validateLabArchiveRequest(targets,reason);
  let tx=kv.atomic();
  for(const target of targets){
@@ -221,13 +234,14 @@ export async function commitLabCampaignEvent(args:{
  event:LabTurnWithPlan;expectedPackRevision?:number;
 }):Promise<{ok:true;revision:number;projectId:string;sessionId:string;
  sourceRef:string;gameClock:string;rememberedBy:string[];legacySaveTouched:false;
- roleplayGuardRequired:boolean;roleplayGuardVerified:boolean;huntReceipt?:HuntReceipt}>{
+ roleplayGuardRequired:boolean;roleplayGuardVerified:boolean;huntReceipt?:HuntReceipt;
+ autonomous?:ReturnType<typeof planAutonomousTurn>["receipt"];mechanical?:ReturnType<typeof resolveLabMechanicalActions>["receipt"]}>{
  const loaded=await loadLabProjectFromKv(args.projectId);
  return commitLabCampaignEventInKv(await storage(),args,loaded);
 }
 
 /** Same authoritative CAS path, injectable KV for isolated integration tests. */
-export async function commitLabCampaignEventInKv(kv:Deno.Kv,args:{
+export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  projectId:string;sessionId:string;expectedRevision:number;
  event:LabTurnWithPlan;expectedPackRevision?:number;
 },loaded?:{pack:LabPack;revision:number}){
@@ -293,7 +307,10 @@ export async function commitLabCampaignEventInKv(kv:Deno.Kv,args:{
    gameClock:restored.gameClock,rememberedBy:[] as string[],legacySaveTouched:false as const,
    roleplayGuardRequired:false,roleplayGuardVerified:false};
  }
- const planned=planLabEventArchive(session);
+ const worldRows=session.worldEvents??[];
+ const worldArchive=kv.backend==="google-docs"&&worldRows.length>=220?worldRows.slice(0,128):[];
+ const workingSession=worldArchive.length?{...session,worldEvents:worldRows.slice(worldArchive.length)}:session;
+ const planned=planLabEventArchive(workingSession);
  // Historical proof is resolved from the immutable campaign journal, never
  // from caller-supplied evidence or only from the bounded active event window.
  let historicProof:LabSession["events"][number]|undefined;
@@ -321,7 +338,16 @@ export async function commitLabCampaignEventInKv(kv:Deno.Kv,args:{
    backupSha256:receipt.sha256,originalHead:existing.value};
   if(receipt.revision!==expectedRevision)throw Error("CHROMA_BACKUP_REVISION_CONFLICT");
  }
- const checked=applyGuardedLabEvent(planned.working,pack,event,expectedRevision,historicProof,receipt);
+ const mechanical=kv.backend==="google-docs"&&!isMigration&&!isRollback?
+   resolveLabMechanicalActions(pack,planned.working,event):undefined;
+ if(event.engineActions&&!mechanical)throw Error("LAB_ENGINE_ACTION_BACKEND_REQUIRED");
+ const auto=kv.backend==="google-docs"&&config.rpgLabAutonomous&&!isMigration&&!isRollback?
+   planAutonomousTurn(pack,planned.working,mechanical?.event??event):undefined;
+ if(auto?.receipt.unresolvedProjectIds.length)
+  throw Error("LAB_AUTONOMY_PROJECT_NEEDS_RESOLUTION:"+auto.receipt.unresolvedProjectIds.join(","));
+ const resolved=auto?.event??mechanical?.event??event;
+ const checked=applyGuardedLabEvent(planned.working,pack,event,expectedRevision,historicProof,receipt,
+  auto?.active||mechanical?.receipt.length?{event:resolved,reviewedActors:auto?.receipt.reviewedActors??[]}:undefined);
  const next=checked.next;
  const huntReceipt=event.playerSystem?.kind==="hunt_batch"?next.player.jinwoo?.lastHuntBatch:undefined;
  if(huntReceipt&&huntReceipt.sourceRef!==event.sourceRef)throw Error("HUNT_RECEIPT_SOURCE_MISMATCH");
@@ -333,7 +359,7 @@ export async function commitLabCampaignEventInKv(kv:Deno.Kv,args:{
   .check({key:archivedLabKey(projectId,sessionId),versionstamp:retired.versionstamp})
   .check({key:refKey,versionstamp:ref.versionstamp})
   .set(key,head)
-  .set(refKey,{revision:expectedRevision+1,event,...(huntReceipt?{huntReceipt}:{})});
+  .set(refKey,{revision:expectedRevision+1,event:resolved,...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical: mechanical.receipt}:{}),...(huntReceipt?{huntReceipt}:{})});
  if(backupEntry)tx=tx.check({key:backupEntry.key,versionstamp:backupEntry.versionstamp})
   .set(backupEntry.key,receipt);
  if(restorePoint&&restoreEntry)tx=tx.check({key:restoreKey,versionstamp:restoreEntry.versionstamp}).set(restoreKey,restorePoint);
@@ -341,13 +367,14 @@ export async function commitLabCampaignEventInKv(kv:Deno.Kv,args:{
   const archiveKey=[ROOT,"event_archive",projectId,sessionId,planned.archive.index];
   tx=tx.set(archiveKey,planned.archive.events);
  }
+ if(worldArchive.length)tx=tx.set([ROOT,"world_event_archive",projectId,sessionId,expectedRevision],worldArchive);
  const done=await tx.commit();
  if(!done.ok)throw Error("LAB_REVISION_CONFLICT");
  return {ok:true as const,revision:value.revision,projectId,sessionId,
   sourceRef:event.sourceRef,gameClock:next.gameClock,
   rememberedBy:event.observations?.map(x=>x.npcId)??[],legacySaveTouched:false as const,
   roleplayGuardRequired:checked.guardRequired,roleplayGuardVerified:checked.guardVerified,
-  ...(huntReceipt?{huntReceipt}:{})};
+  ...(huntReceipt?{huntReceipt}:{}),...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical:mechanical.receipt}:{})};
 }
 
 /** Explicit atomic NPC promotion, with no gameplay event or save migration. */
@@ -422,6 +449,21 @@ export async function readLabConfirmedEvent(projectId:string,sessionId:string,so
 export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLabCampaignEvent,openStorage=storage):Promise<Response>{
  try{
   const kv=await openStorage(),path=url.pathname;
+  if(path==="/rpg-lab/v1/migrate-project-to-docs"&&req.method==="POST"){
+   if(kv.backend!=="google-docs"||!config.rpgLabDocsMigrationEnabled||!config.allowWrites)
+    throw Error("LAB_DOCS_MIGRATION_DISABLED");
+   const body=await limited(req);
+   if(!obj(body)||body.confirm!=="COPY_FROZEN_PROJECT_TO_EMPTY_DOCS"||
+    typeof body.projectId!=="string"||typeof body.sessionId!=="string"||
+    !Number.isSafeInteger(body.expectedRevision))throw Error("LAB_DOCS_MIGRATION_CONFIRMATION_REQUIRED");
+   const legacy=await Deno.openKv();
+   try{
+    const snapshot=await exportLabProjectBackup(legacy,body.projectId,body.sessionId);
+    if(snapshot.revision!==body.expectedRevision)throw Error("LAB_REVISION_CONFLICT");
+    const result=await restoreProjectBackupToDocs(kv,snapshot);
+    return reply({...result,sourcePreserved:true,legacySaveTouched:false});
+   }finally{legacy.close();}
+  }
   if(path==="/rpg-lab/v1/campaigns"&&req.method==="GET")
    return reply(await listLabCampaignInventory(url.searchParams.get("includeArchived")==="true"));
   if(path==="/rpg-lab/v1/campaigns/archive"&&req.method==="POST"){
@@ -451,7 +493,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
    return reply(await installFreshDanmachiWorld(body.projectId));
   }
   if(path==="/rpg-lab/v1/google/service-account"&&req.method==="GET")
-   return reply({email:config.google.email,role:"reader",sharingInstruction:"Share only the desired project folder with this service account"});
+   return reply({email:config.google.email,role:"reader (source folders), editor (dedicated save Docs)",sharingInstruction:"Share only dedicated source folders and configured save documents; never share entire Drive"});
   if(path==="/rpg-lab/v1/projects"&&req.method==="GET"){
    const projects:unknown[]=[];
    for await(const e of kv.list<LabStored>({prefix:[ROOT,"projects"]},{limit:50})){
@@ -670,7 +712,8 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
   const msg=unexpected(e);
   const status=["LAB_EVENT_ALREADY_APPLIED","LAB_REVISION_CONFLICT","LAB_CAMPAIGN_ALREADY_EXISTS",
     "LAB_ORIGINAL_PROMOTION_REVISION_CONFLICT","LAB_ORIGINAL_PROMOTION_ALREADY_REGISTERED",
-    "LAB_ORIGINAL_PROMOTION_DRIVE_CONTROLLED","LAB_CAMPAIGN_ARCHIVED"].includes(msg)?409:msg==="LAB_KV_DISABLED"?503:msg==="LAB_BODY_TOO_LARGE"?413:msg==="LAB_PROJECT_NOT_FOUND"||msg==="LAB_DRIVE_NOT_BOUND"?404:400;
+    "LAB_ORIGINAL_PROMOTION_DRIVE_CONTROLLED","LAB_CAMPAIGN_ARCHIVED"].includes(msg)?409:["LAB_KV_DISABLED","LAB_DOCS_PROJECT_NOT_CONFIGURED","LAB_DOCS_WRITES_DISABLED","LAB_DOCS_COMMIT_UNCERTAIN"].includes(msg)?503:msg==="LAB_BODY_TOO_LARGE"?413:msg==="LAB_PROJECT_NOT_FOUND"||msg==="LAB_DRIVE_NOT_BOUND"?404:400;
   return reply({ok:false,error:msg},status);
  }
 }
+

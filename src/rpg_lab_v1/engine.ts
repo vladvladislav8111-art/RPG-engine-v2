@@ -1,3 +1,5 @@
+import {validateLabActionRules,type LabActionRule} from "./mechanical_actions.ts";
+import {validateAutonomyRules,type LabAutonomyRules} from "./autonomous_turn.ts";
 /** Universal isolated multi-world RPG calculator and narrative-state review.
  * Pure bounded proposals. NEVER writes to the legacy Shura runtime.
  */
@@ -43,6 +45,8 @@ export type LabPack={
  npcProfiles:Record<string,LabNpc>;worldProcesses?:Record<string,LabWorldProcess>;
  storyArcs?:Record<string,LabStoryArcDef>;canonFacts?:Record<string,LabCanonFact>;
  encounterProfiles?:Record<string,LabEncounterProfile>;bestiary?:Record<string,LabMonster>;
+ autonomyRules?:LabAutonomyRules;
+ actionRules?:Record<string,LabActionRule>;
  progression:{xpThresholdFormula?:string;thresholds?:number[]};
 };
 export type LabJob={id:string;kind:string;args:Record<string,unknown>};
@@ -204,6 +208,8 @@ export function validateLabPack(pack:LabPack):LabPack{
   if(!Array.isArray(pack.progression.thresholds)||pack.progression.thresholds.length>200)throw Error("LAB_PROGRESSION_LIMIT");
   pack.progression.thresholds.forEach(v=>numeric(v,1,1e12));
  }
+ if(pack.actionRules!==undefined)validateLabActionRules(pack.actionRules,pack);
+ if(pack.autonomyRules!==undefined)validateAutonomyRules(pack.autonomyRules,pack);
  return pack;
 }
 function seedHash(s:string):number{
@@ -447,3 +453,4 @@ export function evaluateLabPack(pack:LabPack,jobs:LabJob[]){
   sourceAttested:false,committed:false,legacySaveTouched:false,
   results,explanation:"Simulation proposals: separate world-specific authorization and commit are required."};
 }
+

@@ -404,6 +404,10 @@ function buildServer() {
       },
     },
     async () => {
+      if(config.legacyRuntimeDisabled)return toolJson({ok:true,engineVersion:RULESET_VERSION,
+       saveId:"LAB-DOCS",worldTime:null,sceneId:null,locationId:null,
+       storage:config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,
+       rawCommitsEnabled:false,worldSimulationV3:"READ_ONLY_PROPOSALS"});
       const state = await sheetsBatchGet(config.files.TEMP_RUNTIME, [
         "CONTROL!B2",
         "CONTROL!B5",
@@ -427,6 +431,7 @@ function buildServer() {
     },
   );
 
+  if(!config.legacyRuntimeDisabled){
   server.registerTool(
     "get_turn_context",
     {
@@ -660,6 +665,7 @@ function buildServer() {
     async (input) => toolJson(resolveInjurySimulation(input)),
   );
 
+  }
   server.registerTool(
     "rpg_lab_campaign_inventory",
     {
@@ -1123,3 +1129,4 @@ export async function diagnoseMcp(): Promise<{
     resourcesCapability: Boolean(data?.result?.capabilities?.resources),
   };
 }
+

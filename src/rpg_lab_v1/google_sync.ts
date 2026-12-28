@@ -1,3 +1,4 @@
+import type {LabStorage} from "./lab_storage.ts";
 /**
  * Google Drive project folder binding and atomic multi-file sync.
  * Only writes isolated RPG Lab KV keys; never touches legacy gameplay writer.
@@ -29,7 +30,7 @@ async function downloadAll(files:readonly GoogleFileMeta[]):Promise<{texts:Drive
  }
  return {texts,skipped};
 }
-export async function connectGoogleProject(kv:Deno.Kv,projectId:string,folderId:string,expectedRevision:number,autoSync=true){
+export async function connectGoogleProject(kv:LabStorage,projectId:string,folderId:string,expectedRevision:number,autoSync=true){
  valid(projectId);
  const k=projectKey(projectId),bind=bindingKey(projectId),base=baselineKey(projectId);
  const current=await kv.get<LabPackStored>(k);
@@ -61,7 +62,7 @@ export async function connectGoogleProject(kv:Deno.Kv,projectId:string,folderId:
   imported:result.imported,notes:result.notes.map(n=>n.name),skipped:binding.skipped,
   fileCount:files.length,autoSync,legacySaveTouched:false};
 }
-export async function syncGoogleProject(kv:Deno.Kv,projectId:string,expectedRevision?:number){
+export async function syncGoogleProject(kv:LabStorage,projectId:string,expectedRevision?:number){
  valid(projectId);
  const bindingEntry=await kv.get<GoogleProjectBinding>(bindingKey(projectId));
  const binding=bindingEntry.value;
@@ -96,24 +97,24 @@ export async function syncGoogleProject(kv:Deno.Kv,projectId:string,expectedRevi
   skipped:newBinding.skipped,notes:merged.notes.map(n=>n.name),fileCount:files.length,
   legacySaveTouched:false};
 }
-export async function autoSyncGoogleProject(kv:Deno.Kv,projectId:string):Promise<void>{
+export async function autoSyncGoogleProject(kv:LabStorage,projectId:string):Promise<void>{
  valid(projectId);
  const binding=await kv.get<GoogleProjectBinding>(bindingKey(projectId));
  if(!binding.value?.autoSync)return;
  if(Date.now()-binding.value.lastCheckedAt<120000)return;
  await syncGoogleProject(kv,projectId);
 }
-export async function getGoogleProjectStatus(kv:Deno.Kv,projectId:string){
+export async function getGoogleProjectStatus(kv:LabStorage,projectId:string){
  valid(projectId);
  const binding=await kv.get<GoogleProjectBinding>(bindingKey(projectId));
  return {connected:!!binding.value,projectId,binding:binding.value??null};
 }
-export async function getGoogleProjectSources(kv:Deno.Kv,projectId:string){
+export async function getGoogleProjectSources(kv:LabStorage,projectId:string){
  valid(projectId);
  const result=await kv.get<GoogleSourceIndex>(sourceKey(projectId));
  return result.value??{projectId,notes:[],modifiedAt:null};
 }
-export async function disconnectGoogleProject(kv:Deno.Kv,projectId:string,expectedRevision:number){
+export async function disconnectGoogleProject(kv:LabStorage,projectId:string,expectedRevision:number){
  valid(projectId);
  const binding=await kv.get<GoogleProjectBinding>(bindingKey(projectId));
  if(!binding.value)throw Error("LAB_DRIVE_NOT_BOUND");
@@ -126,3 +127,4 @@ export async function disconnectGoogleProject(kv:Deno.Kv,projectId:string,expect
  if(!done.ok)throw Error("LAB_REVISION_CONFLICT");
  return {disconnected:true,projectId,revision:expectedRevision,packPreserved:true};
 }
+

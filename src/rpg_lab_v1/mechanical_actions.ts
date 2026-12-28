@@ -1,0 +1,81 @@
+/** Declarative authoritative actions for worlds without a bespoke character
+ * system. Only pack-approved formulas may produce effects. No caller-supplied
+ * deltas or random seeds; resource bounds are checked after each action. */
+import type {LabPack} from "./engine.ts";
+import type {LabSession} from "./session.ts";
+import {narrativeMinute} from "./events.ts";
+import type {LabTurnWithPlan} from "./turn_guard.ts";
+import {evaluateFormula} from "./formulas.ts";
+const ID=/^[A-Za-z_][A-Za-z0-9_.:-]{0,79}$/;
+const good=(x:unknown):x is string=>typeof x==="string"&&ID.test(x)&&!["constructor","prototype","__proto__"].includes(x);
+export type LabActionRule={maxCount:number;minutesPerUse:number;
+ resourceFormulas?:Record<string,string>;inventoryFormulas?:Record<string,string>;
+ locationIds?:string[]};
+export type LabEngineAction={ruleId:string;count:number};
+export function validateLabActionRules(rules:Record<string,LabActionRule>,pack:LabPack){
+ if(!rules||typeof rules!=="object"||Array.isArray(rules)||Object.keys(rules).length>128)throw Error("LAB_ACTION_RULES_INVALID");
+ for(const [id,r] of Object.entries(rules)){
+  if(!good(id)||!r||!Number.isInteger(r.maxCount)||r.maxCount<1||r.maxCount>10000||
+   !Number.isInteger(r.minutesPerUse)||r.minutesPerUse<0||r.minutesPerUse>10080||
+   (r.locationIds!==undefined&&(!Array.isArray(r.locationIds)||r.locationIds.some(x=>!pack.locations[x]))))
+   throw Error("LAB_ACTION_RULE_INVALID:"+id);
+  for(const [kind,defs] of [["resource",r.resourceFormulas],["inventory",r.inventoryFormulas]] as const){
+   if(defs===undefined)continue;
+   if(!defs||typeof defs!=="object"||Array.isArray(defs)||Object.keys(defs).length>32)throw Error("LAB_ACTION_EFFECTS_INVALID");
+   for(const [k,f] of Object.entries(defs)){
+    if(!good(k)||!good(f)||!Object.hasOwn(pack.formulas,f)||(kind==="resource"&&!Object.hasOwn(pack.resources,k)))
+     throw Error("LAB_ACTION_FORMULA_UNKNOWN:"+id);
+   }
+  }
+ }
+}
+export function resolveLabMechanicalActions(pack:LabPack,session:LabSession,event:LabTurnWithPlan){
+ if(event.engineActions===undefined){
+  if(pack.actionRules&&event.effects&&event.kind==="player_turn")
+   throw Error("LAB_ENGINE_ACTION_REQUIRED_NO_MANUAL_DELTA");
+  return {event,receipt:[] as {ruleId:string;count:number;minutes:number}[]};
+ }
+ if(!pack.actionRules||!Array.isArray(event.engineActions)||event.engineActions.length<1||event.engineActions.length>32||
+  event.effects||event.linos||event.playerSystem||event.kind!=="player_turn")throw Error("LAB_ENGINE_ACTION_CONFLICT");
+ const start=narrativeMinute(session.gameClock),end=narrativeMinute(event.time);
+ if(start===null||end===null||end<start)throw Error("LAB_ENGINE_ACTION_CLOCK_INVALID");
+ const resources={...session.player.resources},inventory={...session.player.inventory};
+ const receipt=[];let totalMinutes=0,totalUses=0;
+ for(const a of event.engineActions){
+  if(!a||!good(a.ruleId)||!Object.hasOwn(pack.actionRules,a.ruleId))throw Error("LAB_ENGINE_ACTION_UNKNOWN");
+  const rule=pack.actionRules[a.ruleId];
+  if(!Number.isInteger(a.count)||a.count<1||a.count>rule.maxCount||
+    (rule.locationIds&&!rule.locationIds.includes(session.player.locationId??""))||
+    (rule.locationIds&&event.playerLocationId!==undefined&&event.playerLocationId!==session.player.locationId))
+   throw Error("LAB_ENGINE_ACTION_BOUNDS");
+  totalUses+=a.count;if(totalUses>10000)throw Error("LAB_ENGINE_ACTION_BATCH_LIMIT");
+  const minutes=rule.minutesPerUse*a.count;
+  totalMinutes+=minutes;if(totalMinutes>end-start)throw Error("LAB_ENGINE_ACTION_TIME_INSUFFICIENT");
+  // Count is evaluated one use at a time: an action cannot spend resources
+  // gained only later, and multiple casts cannot bypass a resource floor.
+  for(let i=0;i<a.count;i++){
+   const env:Record<string,number>={count:1,minutes:rule.minutesPerUse};
+   for(const [k,v] of Object.entries(session.player.stats))if(/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))env["stat_"+k]=v;
+   for(const [k,v] of Object.entries(resources))if(/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))env["resource_"+k]=v;
+   const pendingResources:Record<string,number>={},pendingInventory:Record<string,number>={};
+   for(const [k,f] of Object.entries(rule.resourceFormulas??{})){
+    const def=pack.resources[k],current=resources[k]??def.min;
+    const delta=evaluateFormula(pack.formulas[f],env,pack.formulas,[f]);
+    const next=current+delta;if(next<def.min-1e-8)throw Error("LAB_ENGINE_RESOURCE_INSUFFICIENT:"+k);
+    pendingResources[k]=Math.min(def.max,next);
+   }
+   for(const [k,f] of Object.entries(rule.inventoryFormulas??{})){
+    const delta=evaluateFormula(pack.formulas[f],env,pack.formulas,[f]);
+    const next=(inventory[k]??0)+delta;
+    if(!Number.isSafeInteger(next)||next<0||next>1e12)throw Error("LAB_ENGINE_INVENTORY_INSUFFICIENT:"+k);
+    pendingInventory[k]=next;
+   }
+   Object.assign(resources,pendingResources);Object.assign(inventory,pendingInventory);
+  }
+  receipt.push({ruleId:a.ruleId,count:a.count,minutes});
+ }
+ const deltas=(before:Record<string,number>,after:Record<string,number>)=>Object.fromEntries(
+  Object.entries(after).map(([k,v])=>[k,v-(before[k]??0)]).filter(([,v])=>v!==0));
+ return {event:{...event,effects:{resources:deltas(session.player.resources,resources),
+  inventory:deltas(session.player.inventory,inventory)}},receipt};
+}

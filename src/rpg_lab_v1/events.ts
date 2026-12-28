@@ -32,7 +32,7 @@ const record=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&
 const bounded=(x:unknown,max:number):x is string[]=>Array.isArray(x)&&x.length<=max&&x.every(good);
 export type LabNpcObservation={
  npcId:string;channel:"seen"|"heard"|"experienced"|"report"|"rumor"|"deduction";
- perceivedFact:string;learnedAt:string;sourceActor?:string;relayedSourceRef?:string;
+ perceivedFact:string;learnedAt:string;sourceActor?:string;relayedSourceRef?:string;locationId?:string;
  confidence:"certain"|"likely"|"uncertain"|"doubted"|"disproved";
  salience:"fleeting"|"ordinary"|"important"|"life_defining";
  privacy:"private"|"small_group"|"public";
@@ -60,7 +60,7 @@ export type LabWorkOrderChange={
 export type LabNpcInteraction={
  initiatorNpcId:string;recipientNpcId:string;action:string;outcome:string;
  salience:"fleeting"|"ordinary"|"important"|"life_defining";
- privacy:"private"|"small_group"|"public";witnessNpcIds?:string[];
+ privacy:"private"|"small_group"|"public";witnessNpcIds?:string[];locationId?:string;
 };
 export type LabNpcPositionChange={npcId:string;locationId:string};
 export type LabRumorRelay={
@@ -362,6 +362,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
      !["fleeting","ordinary","important","life_defining"].includes(observation.salience)||
      !["private","small_group","public"].includes(observation.privacy))
    throw Error("LAB_EVENT_OBSERVATION_INVALID");
+  if(observation.locationId!==undefined&&!pack.locations[observation.locationId])throw Error("LAB_EVENT_OBSERVATION_LOCATION_UNKNOWN");
   const direct=["seen","heard","experienced"].includes(observation.channel);
   if(direct&&!event.knownBy.includes(observation.npcId))
    throw Error("LAB_EVENT_NO_DIRECT_WITNESS_EVIDENCE");
@@ -377,6 +378,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   }
   const state:LabNpcState=next.npcs[observation.npcId]??{knownFacts:[],memories:[]};
   if(state.memories.length>=512)throw Error("LAB_EVENT_NPC_MEMORY_FULL");
+  const sourceMemory=observation.relayedSourceRef?session.npcs[observation.sourceActor??""]?.memories.find(m=>m.sourceRef===observation.relayedSourceRef):undefined;
   const memory:LabMemory={
    sourceRef:event.sourceRef,summary:observation.perceivedFact,
    perceivedFact:observation.perceivedFact,learnedAt:observation.learnedAt,
@@ -385,7 +387,8 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
    salience:observation.salience,privacy:observation.privacy,
    ...(observation.sourceActor?{sourceActor:observation.sourceActor}:{}),
    ...(observation.relayedSourceRef?{relayedSourceRef:observation.relayedSourceRef}:{}),
-   ...(event.locationId?{locationId:event.locationId}:{}),
+   ...(observation.relayedSourceRef?{originSourceRef:sourceMemory?.originSourceRef??sourceMemory?.relayedSourceRef??observation.relayedSourceRef}:{}),
+   ...(observation.locationId??event.locationId?{locationId:observation.locationId??event.locationId}:{}),
   };
   state.memories.push(memory);
   if(!state.knownFacts.includes(event.sourceRef))state.knownFacts.push(event.sourceRef);
@@ -412,6 +415,8 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
         interaction.witnessNpcIds.some(x=>!pack.npcProfiles[x]||
           !event.knownBy.includes(x)))))
    throw Error("LAB_NPC_INTERACTION_INVALID");
+  if(interaction.locationId!==undefined&&!pack.locations[interaction.locationId])throw Error("LAB_NPC_INTERACTION_LOCATION_UNKNOWN");
+  const contactLocation=interaction.locationId??event.locationId;
   const listeners=new Set([interaction.initiatorNpcId,interaction.recipientNpcId,
     ...(interaction.witnessNpcIds??[])]);
   for(const npcId of listeners){
@@ -427,7 +432,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
     channel:participant?"experienced":"heard",confidence:"certain",
     salience:interaction.salience,privacy:interaction.privacy,
     sourceActor:interaction.initiatorNpcId,
-    ...(event.locationId?{locationId:event.locationId}:{})
+    ...(contactLocation?{locationId:contactLocation}:{})
    };
    if(!state.memories.some(m=>m.sourceRef===event.sourceRef))state.memories.push(memory);
    if(!state.knownFacts.includes(event.sourceRef))
@@ -440,7 +445,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
    npcId:interaction.initiatorNpcId,targetNpcId:interaction.recipientNpcId,
    action:interaction.action,outcome:interaction.outcome,
    privacy:interaction.privacy==="public"?"public":"hidden",
-   ...(event.locationId?{locationId:event.locationId}:{})});
+   ...(contactLocation?{locationId:contactLocation}:{})});
  }
  // Directed feelings are only changed by a participant with grounded
  // remembered evidence; they do not mutate a canon's immutable personality.
@@ -822,3 +827,4 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
  validateLabSession(next,pack);
  return next;
 }
+

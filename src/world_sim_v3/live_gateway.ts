@@ -4,16 +4,22 @@ import {sheetsBatchGet} from '../google.ts';
 import {dispatchWorldV3Batch,type WorldV3BatchRequest} from './runtime_facade.ts';
 import {attachAuthoritativeWorldSources,parseLiveClock} from './source_bridge.ts';
 import {hydrateLabBridgeRequest} from '../rpg_lab_v1/bridge.ts';
-import {loadLabProjectFromKv,loadLabSessionFromKv} from '../rpg_lab_v1/http.ts';
+import {loadLabProjectFromKv,loadLabSessionFromKv,storage} from '../rpg_lab_v1/http.ts';
 import {getGoogleProjectSources,autoSyncGoogleProject} from '../rpg_lab_v1/google_sync.ts';
 export async function simulateWorldV3BatchLive(req:WorldV3BatchRequest){
+ const labKeys=new Set(["rpgLabNarrationV1","rpgLabSceneV1","rpgLabTickV1","rpgLabSessionV1","rpgLabV1","rpgLabSourcesV1"]);
+ if(config.legacyRuntimeDisabled&&(!Array.isArray(req.jobs)||!req.jobs.length||
+   req.jobs.some(j=>j.operation!=="world_review"||!j.payload||
+   Object.keys(j.payload).length!==1||!labKeys.has(Object.keys(j.payload)[0])||
+   (j.payload.rpgLabV1!==undefined&&typeof j.payload.rpgLabV1==="object"&&j.payload.rpgLabV1!==null&&"pack" in j.payload.rpgLabV1))))
+  throw Error("LEGACY_RUNTIME_DISABLED_USE_NAMED_LAB_CAMPAIGN");
  const hydrated=await hydrateLabBridgeRequest(req,loadLabProjectFromKv,async(projectId)=>{
- const kv=await Deno.openKv();
- try{
-  await autoSyncGoogleProject(kv,projectId);
-  return await getGoogleProjectSources(kv,projectId);
- }finally{kv.close();}
+ const kv=await storage();
+ await autoSyncGoogleProject(kv,projectId);
+ return await getGoogleProjectSources(kv,projectId);
 },loadLabSessionFromKv);
+ if(config.legacyRuntimeDisabled)
+  return dispatchWorldV3Batch(hydrated,"LAB-DOCS");
  const liveBoard=Array.isArray(hydrated.jobs)&&hydrated.jobs.some(j=>j.operation==='offer_board'&&j.payload?.boardMode==='CURRENT_SOURCE_ONLY');
  const liveSkills=Array.isArray(hydrated.jobs)&&hydrated.jobs.some(j=>j.operation==='capability_check'||(j.operation==='craft_advance'&&j.payload?.taskKind!==undefined)||j.operation==='task_plan'||(j.operation==='workshop_capacity'&&j.payload?.taskPlanV1!==undefined));
  const ranges=['CONTROL!A1:D15',...(liveBoard?['OPPORTUNITIES_CURRENT!A1:W500']:[]),...(liveSkills?['COMPETENCES!A1:L100','SPECIALIZATIONS!A1:I200','CHARACTERISTICS!A1:H100','MILESTONES!A1:L200']:[])];
@@ -24,3 +30,4 @@ export async function simulateWorldV3BatchLive(req:WorldV3BatchRequest){
    opportunityRows:liveBoard?source['OPPORTUNITIES_CURRENT!A1:W500']??[]:undefined,
    skillRows:liveSkills?{competences:source['COMPETENCES!A1:L100']??[],specializations:source['SPECIALIZATIONS!A1:I200']??[],characteristics:source['CHARACTERISTICS!A1:H100']??[],milestones:source['MILESTONES!A1:L200']??[]}:undefined});
 }
+
