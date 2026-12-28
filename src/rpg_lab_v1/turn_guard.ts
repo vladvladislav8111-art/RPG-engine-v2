@@ -1,3 +1,4 @@
+import type {LabEngineAction} from "./mechanical_actions.ts";
 import type {MigrationBackupReceipt} from "./migration_receipt.ts";
 /** Atomic roleplay turn gate for opt-in / newly created strict RPG Lab sessions.
  *
@@ -19,6 +20,7 @@ export type LabTurnNarrationPlan={
  npcIds:string[];beats:LabNarrativeBeat[];
 };
 export type LabTurnWithPlan=LabConfirmedEvent&{
+ engineActions?:LabEngineAction[];
  narrationPlan?:LabTurnNarrationPlan;
  worldCycleReview?:LabWorldCycleReview;
 };
@@ -56,15 +58,18 @@ function activeNpcRoles(event:LabConfirmedEvent){
  return sortedUnique(participants);
 }
 export function applyGuardedLabEvent(session:LabSession,pack:LabPack,
- event:LabTurnWithPlan,expectedRevision:number,historicProof?:LabSession["events"][number],backupReceipt?:MigrationBackupReceipt){
- const changed=applyConfirmedLabEvent(session,pack,event,historicProof,backupReceipt);
+ event:LabTurnWithPlan,expectedRevision:number,historicProof?:LabSession["events"][number],backupReceipt?:MigrationBackupReceipt,
+ automatic?:{event:LabTurnWithPlan;reviewedActors:string[]}){
+ // Only the engine may supply automatic. Caller narration remains subject
+ // to the original strict gate; private deterministic actions are not prose.
+ const changed=applyConfirmedLabEvent(session,pack,automatic?.event??event,historicProof,backupReceipt);
  if(session.roleplayGuard!=="strict")
   return {next:changed,guardRequired:false,guardVerified:false,checkedActorIds:[]};
  let cycleVerified=false;
  const prior=narrativeMinute(session.gameClock);
  const after=narrativeMinute(event.time);
  if(prior!==null&&after!==null&&after-prior>=720){
-  const cover=requiredLabWorldCycleActors(session,after);
+  const cover=requiredLabWorldCycleActors(session,after).filter(id=>!automatic?.reviewedActors.includes(id));
   if(cover.length>0){
    const check=event.worldCycleReview;
    if(!check||check.fromMinute!==prior||check.toMinute!==after||
@@ -147,3 +152,4 @@ export function applyGuardedLabEvent(session:LabSession,pack:LabPack,
  return {next:changed,guardRequired:true,guardVerified:true,
   checkedActorIds:required};
 }
+

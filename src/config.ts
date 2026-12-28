@@ -1,3 +1,4 @@
+import {runtimeControlValue} from "./runtime_control_scope.ts";
 import type { DocKey } from "./types.ts";
 import { resolveTestDoc } from "./preview_test_storage.ts";
 
@@ -15,9 +16,13 @@ function env(name: string, required = true): string {
   return value ?? "";
 }
 
+const legacyDisabled=(rawEnv("RPG_LEGACY_RUNTIME_DISABLED")??"false").toLowerCase()==="true";
+const legacyFile=(name:string)=>legacyDisabled?"":env(name);
 const runtime = (globalThis as unknown as { Deno?: unknown }).Deno ? "deno" : "node";
 
-export const config = {
+const baseConfig = {
+  runtimeMaintenance:false,
+  runtimeControl:null as Record<string,unknown>|null,
   runtime,
   port: Number(rawEnv("PORT") ?? "8000"),
   apiKey: env("RUNTIME_API_KEY"),
@@ -36,22 +41,36 @@ export const config = {
   // Does not enable gameplay writing. Requires exact synthetic Preview workbook.
   previewKvRaceEnabled: (rawEnv("RPG_PREVIEW_KV_RACE_ENABLED") ?? "false").toLowerCase() === "true",
   enableKv: (rawEnv("ENABLE_KV") ?? (runtime === "deno" ? "true" : "false")).toLowerCase() === "true",
+  // Explicit cutover: never silently fall back to KV if a Docs save fails.
+  rpgLabStorage: rawEnv("RPG_LAB_STORAGE") ?? "kv",
+  rpgLabDocsMap: rawEnv("RPG_LAB_DOCS_MAP") ?? "",
+  rpgLabDocsArchiveMap: rawEnv("RPG_LAB_DOCS_ARCHIVE_MAP") ?? "{}",
+  rpgLabCheckpointMap: rawEnv("RPG_LAB_DOCS_CHECKPOINT_MAP") ?? "{}",
+  rpgLabDocsMigrationEnabled: (rawEnv("RPG_LAB_DOCS_MIGRATION_ENABLED")??"false").toLowerCase()==="true",
+  rpgLabAutonomous: (rawEnv("RPG_LAB_AUTONOMOUS") ?? "false").toLowerCase() === "true",
+  legacyRuntimeDisabled: legacyDisabled,
   worldSimV3Enabled: (rawEnv("WORLD_SIM_V3_ENABLED") ?? "true").toLowerCase() === "true",
   google: {
     email: env("GOOGLE_SERVICE_ACCOUNT_EMAIL"),
     privateKey: env("GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY").replace(/\\n/g, "\n"),
   },
   files: {
-    TEMP_RUNTIME: env("TEMP_RUNTIME_ID"),
-    GM_PREGEN: env("GM_PREGEN_ID"),
-    LIVE_CANON_INDEX: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_CANON_INDEX",env("LIVE_CANON_INDEX_ID")),
-    LIVE_PLAYER_INVENTORY: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_PLAYER_INVENTORY",env("LIVE_PLAYER_INVENTORY_ID")),
-    LIVE_JOURNAL_LANGUAGE_DISCOVERIES: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_JOURNAL_LANGUAGE_DISCOVERIES",env("LIVE_JOURNAL_LANGUAGE_DISCOVERIES_ID")),
-    LIVE_NPCS_KNOWLEDGE_SOCIAL: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_NPCS_KNOWLEDGE_SOCIAL",env("LIVE_NPCS_KNOWLEDGE_SOCIAL_ID")),
-    LIVE_MAPS_LOCATIONS_STATE: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_MAPS_LOCATIONS_STATE",env("LIVE_MAPS_LOCATIONS_STATE_ID")),
-    LIVE_WORLD_OPPORTUNITIES: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_WORLD_OPPORTUNITIES",env("LIVE_WORLD_OPPORTUNITIES_ID")),
-    LIVE_PROJECTS_LONGFORM: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_PROJECTS_LONGFORM",env("LIVE_PROJECTS_LONGFORM_ID")),
-    LIVE_SESSION_LOG: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_SESSION_LOG",env("LIVE_SESSION_LOG_ID")),
-    LIVE_TRANSACTION_ARCHIVE: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",env("TEMP_RUNTIME_ID"),"LIVE_TRANSACTION_ARCHIVE",env("LIVE_TRANSACTION_ARCHIVE_ID")),
+    TEMP_RUNTIME: legacyFile("TEMP_RUNTIME_ID"),
+    GM_PREGEN: legacyFile("GM_PREGEN_ID"),
+    LIVE_CANON_INDEX: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_CANON_INDEX",legacyFile("LIVE_CANON_INDEX_ID")),
+    LIVE_PLAYER_INVENTORY: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_PLAYER_INVENTORY",legacyFile("LIVE_PLAYER_INVENTORY_ID")),
+    LIVE_JOURNAL_LANGUAGE_DISCOVERIES: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_JOURNAL_LANGUAGE_DISCOVERIES",legacyFile("LIVE_JOURNAL_LANGUAGE_DISCOVERIES_ID")),
+    LIVE_NPCS_KNOWLEDGE_SOCIAL: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_NPCS_KNOWLEDGE_SOCIAL",legacyFile("LIVE_NPCS_KNOWLEDGE_SOCIAL_ID")),
+    LIVE_MAPS_LOCATIONS_STATE: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_MAPS_LOCATIONS_STATE",legacyFile("LIVE_MAPS_LOCATIONS_STATE_ID")),
+    LIVE_WORLD_OPPORTUNITIES: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_WORLD_OPPORTUNITIES",legacyFile("LIVE_WORLD_OPPORTUNITIES_ID")),
+    LIVE_PROJECTS_LONGFORM: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_PROJECTS_LONGFORM",legacyFile("LIVE_PROJECTS_LONGFORM_ID")),
+    LIVE_SESSION_LOG: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_SESSION_LOG",legacyFile("LIVE_SESSION_LOG_ID")),
+    LIVE_TRANSACTION_ARCHIVE: resolveTestDoc(rawEnv("DENO_TIMELINE") ?? "",legacyFile("TEMP_RUNTIME_ID"),"LIVE_TRANSACTION_ARCHIVE",legacyFile("LIVE_TRANSACTION_ARCHIVE_ID")),
   } satisfies Record<DocKey | "TEMP_RUNTIME" | "GM_PREGEN", string>,
 };
+
+
+// Only the explicitly typed, request-local keys can be overridden. Secrets and file IDs are never read from a manifest.
+export const config=new Proxy(baseConfig,{get(target,key,receiver){
+ const controlled=runtimeControlValue(key);return controlled===undefined?Reflect.get(target,key,receiver):controlled;
+}});

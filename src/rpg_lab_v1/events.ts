@@ -1,3 +1,4 @@
+import {elapsedLabMs,labClockMinute} from "./game_clock.ts";
 import type {MigrationBackupReceipt} from "./migration_receipt.ts";
 /**
  * Confirmed, source-tagged, CAS-ready RPG Lab turn event.
@@ -32,7 +33,7 @@ const record=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&
 const bounded=(x:unknown,max:number):x is string[]=>Array.isArray(x)&&x.length<=max&&x.every(good);
 export type LabNpcObservation={
  npcId:string;channel:"seen"|"heard"|"experienced"|"report"|"rumor"|"deduction";
- perceivedFact:string;learnedAt:string;sourceActor?:string;relayedSourceRef?:string;
+ perceivedFact:string;learnedAt:string;sourceActor?:string;relayedSourceRef?:string;locationId?:string;
  confidence:"certain"|"likely"|"uncertain"|"doubted"|"disproved";
  salience:"fleeting"|"ordinary"|"important"|"life_defining";
  privacy:"private"|"small_group"|"public";
@@ -60,13 +61,15 @@ export type LabWorkOrderChange={
 export type LabNpcInteraction={
  initiatorNpcId:string;recipientNpcId:string;action:string;outcome:string;
  salience:"fleeting"|"ordinary"|"important"|"life_defining";
- privacy:"private"|"small_group"|"public";witnessNpcIds?:string[];
+ privacy:"private"|"small_group"|"public";witnessNpcIds?:string[];locationId?:string;
 };
 export type LabNpcPositionChange={npcId:string;locationId:string};
 export type LabRumorRelay={
  speakerNpcId:string;listenerNpcId:string;sourceMemoryRef:string;
  /** A private confidence can be betrayed, but a deliberate breach must be recorded. */
  breachConfidence?:true;
+ /** Exact preconfigured remote reporting channel. */
+ routeId?:string;
 };
 export type LabIndependentAction={npcId:string;action:string;outcome:string;
  locationId?:string;privacy:"public"|"hidden"};
@@ -119,18 +122,12 @@ export type LabConfirmedEvent={
 const channels=["seen","heard","experienced","report","rumor","deduction"];
 /** A narrative clock may be D1 HH:MM or Day 1 HH:MM. Nonmatching clocks
  * remain opaque, rather than enforcing an invented real-world timestamp. */
-export function narrativeMinute(s:string):number|null{
- const match=/^(?:D\s*|Day\s+|День\s+)(\d+)\s*,?\s+(\d\d):(\d\d)$/iu.exec(s);
- if(!match)return null;
- const day=Number(match[1]),hour=Number(match[2]),minute=Number(match[3]);
- if(!Number.isSafeInteger(day)||day<0||day>100000||hour>23||minute>59)return null;
- return day*1440+hour*60+minute;
-}
+export function narrativeMinute(s:string):number|null{return labClockMinute(s);}
 /** The new Linos event stream requires comparable clocks to prevent free
  * regeneration from narratively ambiguous time jumps. */
 function nextTimeValid(after:string,before:string):boolean{
- const a=narrativeMinute(after),b=narrativeMinute(before);
- return a!==null&&b!==null&&a>=b;
+ const elapsed=elapsedLabMs(before,after);
+ return elapsed!==null&&elapsed>=0;
 }
 
 export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:LabConfirmedEvent,historicProof?:LabSession["events"][number],backupReceipt?:MigrationBackupReceipt):LabSession{
@@ -151,8 +148,9 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   throw Error("LAB_EVENT_LOCATION_INVALID");
  if(event.playerLocationId!==undefined&&(!good(event.playerLocationId)||!pack.locations[event.playerLocationId]))
   throw Error("LAB_EVENT_PLAYER_LOCATION_INVALID");
+ const elapsed=elapsedLabMs(session.gameClock,event.time);
  const previousMinute=narrativeMinute(session.gameClock),nextMinute=narrativeMinute(event.time);
- if(previousMinute!==null&&nextMinute!==null&&nextMinute<previousMinute)
+ if(elapsed!==null&&elapsed<0)
   throw Error("LAB_EVENT_CLOCK_REGRESSION");
  // Once persistent world work exists, every future clock advance must be
  // comparable. An opaque date cannot silently bypass the due-review gate.
@@ -362,6 +360,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
      !["fleeting","ordinary","important","life_defining"].includes(observation.salience)||
      !["private","small_group","public"].includes(observation.privacy))
    throw Error("LAB_EVENT_OBSERVATION_INVALID");
+  if(observation.locationId!==undefined&&!pack.locations[observation.locationId])throw Error("LAB_EVENT_OBSERVATION_LOCATION_UNKNOWN");
   const direct=["seen","heard","experienced"].includes(observation.channel);
   if(direct&&!event.knownBy.includes(observation.npcId))
    throw Error("LAB_EVENT_NO_DIRECT_WITNESS_EVIDENCE");
@@ -377,6 +376,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   }
   const state:LabNpcState=next.npcs[observation.npcId]??{knownFacts:[],memories:[]};
   if(state.memories.length>=512)throw Error("LAB_EVENT_NPC_MEMORY_FULL");
+  const sourceMemory=observation.relayedSourceRef?session.npcs[observation.sourceActor??""]?.memories.find(m=>m.sourceRef===observation.relayedSourceRef):undefined;
   const memory:LabMemory={
    sourceRef:event.sourceRef,summary:observation.perceivedFact,
    perceivedFact:observation.perceivedFact,learnedAt:observation.learnedAt,
@@ -385,7 +385,8 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
    salience:observation.salience,privacy:observation.privacy,
    ...(observation.sourceActor?{sourceActor:observation.sourceActor}:{}),
    ...(observation.relayedSourceRef?{relayedSourceRef:observation.relayedSourceRef}:{}),
-   ...(event.locationId?{locationId:event.locationId}:{}),
+   ...(observation.relayedSourceRef?{originSourceRef:sourceMemory?.originSourceRef??sourceMemory?.relayedSourceRef??observation.relayedSourceRef}:{}),
+   ...(observation.locationId??event.locationId?{locationId:observation.locationId??event.locationId}:{}),
   };
   state.memories.push(memory);
   if(!state.knownFacts.includes(event.sourceRef))state.knownFacts.push(event.sourceRef);
@@ -412,6 +413,9 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
         interaction.witnessNpcIds.some(x=>!pack.npcProfiles[x]||
           !event.knownBy.includes(x)))))
    throw Error("LAB_NPC_INTERACTION_INVALID");
+  if(interaction.locationId!==undefined&&!pack.locations[interaction.locationId])throw Error("LAB_NPC_INTERACTION_LOCATION_UNKNOWN");
+  const remoteRoute=event.rumorRelays?.some(r=>r.routeId&&r.speakerNpcId===interaction.initiatorNpcId&&r.listenerNpcId===interaction.recipientNpcId);
+  const contactLocation=interaction.locationId??(remoteRoute?undefined:event.locationId);
   const listeners=new Set([interaction.initiatorNpcId,interaction.recipientNpcId,
     ...(interaction.witnessNpcIds??[])]);
   for(const npcId of listeners){
@@ -427,7 +431,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
     channel:participant?"experienced":"heard",confidence:"certain",
     salience:interaction.salience,privacy:interaction.privacy,
     sourceActor:interaction.initiatorNpcId,
-    ...(event.locationId?{locationId:event.locationId}:{})
+    ...(contactLocation?{locationId:contactLocation}:{})
    };
    if(!state.memories.some(m=>m.sourceRef===event.sourceRef))state.memories.push(memory);
    if(!state.knownFacts.includes(event.sourceRef))
@@ -440,7 +444,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
    npcId:interaction.initiatorNpcId,targetNpcId:interaction.recipientNpcId,
    action:interaction.action,outcome:interaction.outcome,
    privacy:interaction.privacy==="public"?"public":"hidden",
-   ...(event.locationId?{locationId:event.locationId}:{})});
+   ...(contactLocation?{locationId:contactLocation}:{})});
  }
  // Directed feelings are only changed by a participant with grounded
  // remembered evidence; they do not mutate a canon's immutable personality.
@@ -514,7 +518,17 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   if(!paired||!relayed)throw Error("LAB_RUMOR_ENCOUNTER_MISSING");
   const from=session.npcs[relay.speakerNpcId]?.locationId;
   const to=session.npcs[relay.listenerNpcId]?.locationId;
-  if(from&&to&&from!==to&&
+  if(relay.routeId!==undefined){
+   const rule=pack.autonomyRules?.reports?.find(r=>r.id===relay.routeId&&r.speakerId===relay.speakerNpcId&&r.listenerId===relay.listenerNpcId);
+   if(!rule||source.privacy!=="public"||["disproved","doubted"].includes(source.confidence??"")||
+      (elapsedLabMs(source.learnedAt,event.time)??-1)<rule.delayMinutes*60000||
+      !rule.terms.some(t=>(source.perceivedFact??source.summary).toLowerCase().includes(t.toLowerCase()))||
+      !observations.some(o=>o.npcId===relay.listenerNpcId&&o.sourceActor===relay.speakerNpcId&&
+        o.relayedSourceRef===relay.sourceMemoryRef&&o.channel==="report"&&o.confidence==="uncertain"&&
+        o.perceivedFact===(source.perceivedFact??source.summary).slice(0,600)))
+    throw Error("LAB_RUMOR_REPORT_ROUTE_INVALID");
+  }
+  if(from&&to&&from!==to&&relay.routeId===undefined&&
     !positions.some(x=>x.npcId===relay.speakerNpcId||x.npcId===relay.listenerNpcId))
    throw Error("LAB_RUMOR_REMOTE_CONTACT_NOT_ESTABLISHED");
  }
@@ -822,3 +836,4 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
  validateLabSession(next,pack);
  return next;
 }
+

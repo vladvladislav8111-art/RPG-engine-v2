@@ -1,3 +1,4 @@
+import type {LabStorage} from "./lab_storage.ts";
 /** Immutable, content-addressed KV chunks for large isolated Lab sessions.
  * The session head is still written using the existing atomic CAS transaction.
  * Chunks are stored first; partial/failed CAS writes leave unreferenced chunks,
@@ -10,8 +11,10 @@ const ROOT="rpg-lab-v1";
 const keyFor=(projectId:string,sessionId:string,digest:string,index:number)=>
  [ROOT,"session_chunks",projectId,sessionId,digest,index] as Deno.KvKey;
 export async function prepareLabSessionHead(
- kv:Deno.Kv,projectId:string,sessionId:string,encoded:LabSessionStored,
+ kv:LabStorage,projectId:string,sessionId:string,encoded:LabSessionStored,
 ):Promise<LabSessionStored>{
+ // Docs stores the entire compressed record in one CAS, without KV chunk writes.
+ if(kv.backend==="google-docs")return encoded;
  const head=sessionKvHead(encoded);
  if(encoded.codec!=="gzip-session-chunks-v2")return head;
  const {sessionGzipChunks:chunks,sessionChunkDigest:digest}=encoded;
@@ -25,7 +28,7 @@ export async function prepareLabSessionHead(
  return head;
 }
 export async function decodeLabSessionFromKv(
- kv:Deno.Kv,projectId:string,sessionId:string,
+ kv:LabStorage,projectId:string,sessionId:string,
  stored:LabSessionStored,pack:LabPack,
 ):Promise<LabSession>{
  return await decodeLabSession(stored,pack,async(digest,index)=>{
@@ -33,3 +36,4 @@ export async function decodeLabSessionFromKv(
   return value.value instanceof Uint8Array?value.value:null;
  });
 }
+

@@ -1,3 +1,4 @@
+import type {LabStorage} from "./lab_storage.ts";
 /** Verified one-shot background-to-full NPC promotion.
  * Both the shared project profile and this session's new NPC memory commit
  * in the same Deno KV CAS transaction. No game-clock change or legacy writes.
@@ -28,7 +29,7 @@ const eventProjection=(ev:LabConfirmedEvent):LabSession["events"][number]=>({
 /** Inject a KV handle for tests. A failed gate or CAS leaves both heads intact.
  * Archived evidence is recovered ONLY from immutable, confirmed event receipts.
  */
-export async function promoteOriginalNpcInKv(kv:Deno.Kv,args:LabPromoteOriginalNpcArgs){
+export async function promoteOriginalNpcInKv(kv:LabStorage,args:LabPromoteOriginalNpcArgs){
  if(!args||args.confirm!=="PROMOTE_CONFIRMED_ORIGINAL_NPC"||
    !KEY.test(args.projectId)||!KEY.test(args.sessionId)||
    !Number.isSafeInteger(args.expectedPackRevision)||args.expectedPackRevision<1||
@@ -71,9 +72,9 @@ export async function promoteOriginalNpcInKv(kv:Deno.Kv,args:LabPromoteOriginalN
   historical.push(eventProjection(ev));
  }
  const preview=previewOriginalNpcPromotion(pack,session,seed,profile,historical);
- const nextPack=await encodeLabPack(preview.proposedPack,args.expectedPackRevision+1);
+ const nextPack=await encodeLabPack(preview.proposedPack,args.expectedPackRevision+1,kv.backend==="google-docs");
  const nextSession=await encodeLabSession(
-  preview.proposedSession,preview.proposedPack,args.expectedSessionRevision+1);
+  preview.proposedSession,preview.proposedPack,args.expectedSessionRevision+1,kv.backend==="google-docs");
  const sessionHead=await prepareLabSessionHead(kv,projectId,sessionId,nextSession);
  const done=await kv.atomic()
   .check({key:projectKey,versionstamp:savedPack.versionstamp})
@@ -94,3 +95,4 @@ export async function promoteOriginalNpcInKv(kv:Deno.Kv,args:LabPromoteOriginalN
   otherSessionsChanged:false as const,legacySaveTouched:false as const,
  };
 }
+

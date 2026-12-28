@@ -5,7 +5,7 @@ import type {WorldV3BatchRequest} from "../world_sim_v3/runtime_facade.ts";
 import {evaluateLabPack,type LabPack,type LabJob} from "./engine.ts";
 import type {GoogleSourceIndex} from "./google_sync.ts";
 import {reviewLabSessionMemory,type LabMemoryViewRequest} from "./memory_view.ts";
-import {withSessionDefaults,type LabSession} from "./session.ts";
+import {withSessionDefaults,type LabSession,type LabMemory} from "./session.ts";
 import {buildLabSceneBrief} from "./living_world.ts";
 import {narrativeMinute} from "./events.ts";
 import {effectiveJinwooMaxHp,effectiveJinwooMaxMp,effectiveJinwooStaminaReserve,
@@ -18,6 +18,8 @@ export type LabPackLoader=(projectId:string,expectedRevision?:number)=>Promise<{
 export type LabSourceLoader=(projectId:string)=>Promise<GoogleSourceIndex>;
 export type LabSessionLoader=(projectId:string,sessionId:string)=>Promise<{
  pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
+ readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
+ recallOwnedRefs?:(pairs:import("./npc_memory_archive.ts").RecallPair[])=>Promise<void>;
 }>;
 const projectId=/^[A-Za-z0-9_-]{3,64}$/;
 const record=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
@@ -40,8 +42,14 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
       loaded.session.projectId!==spec.projectId||
       loaded.session.sessionId!==spec.sessionId)
     throw Error("LAB_NARRATION_BRIDGE_PROJECT_MISMATCH");
+   const request=spec as LabNarrativeReviewRequest;
+   if(loaded.recallOwnedRefs&&Array.isArray(request.beats)){
+    const pairs=[...(request.requiredMemoryRefs??[]),...request.beats.flatMap(b=>Array.isArray(b.factRefs)?b.factRefs.map(sourceRef=>({npcId:b.actorId,sourceRef})):[])];
+    if(pairs.length>128)throw Error("LAB_MEMORY_RECALL_BATCH_LIMIT");
+    await loaded.recallOwnedRefs(pairs);
+   }
    const checked=reviewLabNarration(loaded.pack,loaded.session,
-    spec as LabNarrativeReviewRequest,loaded.sessionRevision);
+    request,loaded.sessionRevision);
    jobs.push({...job,payload:{rpgLabNarrationResolvedV1:checked}});
    continue;
   }
@@ -113,7 +121,12 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
    if(loaded.pack.projectId!==spec.projectId||loaded.session.projectId!==spec.projectId||
       loaded.session.sessionId!==spec.sessionId)
     throw Error("LAB_SESSION_BRIDGE_PROJECT_MISMATCH");
-   const view=reviewLabSessionMemory(loaded.pack,loaded.session,spec as LabMemoryViewRequest);
+   const memoryReq=spec as LabMemoryViewRequest;
+   let view=reviewLabSessionMemory(loaded.pack,loaded.session,memoryReq);
+   if(loaded.readArchivedMemories){
+    const archived=await loaded.readArchivedMemories(memoryReq.npcIds??Object.keys(loaded.session.npcs).slice(0,12));
+    view=reviewLabSessionMemory(loaded.pack,loaded.session,memoryReq,archived);
+   }
    const hunt=spec.huntPreview;
    if(hunt!==undefined&&(!record(hunt)||typeof hunt.sourceRef!=="string"||!record(hunt.options)||
       Object.keys(hunt).some(k=>!["sourceRef","options"].includes(k))))throw Error("HUNT_PREVIEW_INVALID");
@@ -228,3 +241,4 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
  if(JSON.stringify(hydrated).length>64000)throw Error("LAB_BRIDGE_PACK_TOO_LARGE_USE_HTTP");
  return hydrated;
 }
+
