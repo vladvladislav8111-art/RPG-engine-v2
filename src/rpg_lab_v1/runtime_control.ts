@@ -6,6 +6,7 @@ import {getGoogleAccessToken} from "../auth.ts";
 import {withRuntimeControl,type RuntimeControlOverlay} from "../runtime_control_scope.ts";
 import {GoogleDocsLabStorage,GoogleDocsApiTransport,withLabDocsScope} from "./google_docs_storage.ts";
 import {loadManagedManifest,activationFingerprint,type ControlManifest,type FrozenProject} from "./runtime_control_manifest.ts";
+import {advanceStagePlaytest,stagePlaytestKey,type StagePlaytestStatus} from "./stage_playtest.ts";
 import {proveLabDocsStorage} from "./docs_probe.ts";
 import {copyFrozenProjectToDocs} from "./project_backup.ts";
 import {importReconciledCheckpoint,verifyReconciledCheckpoint} from "./checkpoint_import.ts";
@@ -57,7 +58,7 @@ const productionDeps:Dependencies={
 export class ManagedRuntimeControl{
  private cache?:{value:Promise<ControlManifest>;at:number};
  private tickActive=false;private lastError:string|null=null;
- private observed?:{at:number;manifest:ControlManifest;stage:LabStorage;probe:Probe|null;fence:Fence|null;activation:Activation|null;inventory:Inventory|null};
+ private observed?:{at:number;manifest:ControlManifest;stage:LabStorage;probe:Probe|null;fence:Fence|null;activation:Activation|null;inventory:Inventory|null;playtest:StagePlaytestStatus|null};
  constructor(private dep:Dependencies=productionDeps){}
  private async manifest(fresh=false){
   if(!fresh&&this.cache&&this.dep.now()-this.cache.at<5000)return await this.cache.value;
@@ -70,8 +71,8 @@ export class ManagedRuntimeControl{
   const stage=this.dep.stage(m);
   const state=await withLabDocsScope(async()=>{
    const p=await stage.get<Probe>(key("probe")),f=await stage.get<Fence>(key("fence")),
-    a=await stage.get<Activation>(key("activation")),i=await stage.get<Inventory>(key("inventory"));
-   return {at:this.dep.now(),manifest:m,stage,probe:p.value,fence:f.value,activation:a.value,inventory:i.value};
+    a=await stage.get<Activation>(key("activation")),i=await stage.get<Inventory>(key("inventory")),test=await stage.get<StagePlaytestStatus>(stagePlaytestKey);
+   return {at:this.dep.now(),manifest:m,stage,probe:p.value,fence:f.value,activation:a.value,inventory:i.value,playtest:test.value};
   });
   this.observed=state;return state;
  }
@@ -81,12 +82,12 @@ export class ManagedRuntimeControl{
   try{
    const state=await this.status(),m=state.manifest;
    const goodProbe=state.probe?.version===VERSION&&state.probe.readback===true&&state.probe.staleCasRejected===true&&state.probe.cleanupVerified===true;
-   const ready=!!goodProbe&&state.fence?.version===VERSION&&
+   const ready=!!goodProbe&&(!m.playtest||state.playtest?.passed===true)&&state.fence?.version===VERSION&&
     state.activation?.version===VERSION&&state.activation.fingerprint===await activationFingerprint(m);
    const active=m.phase==="active"&&ready;
    const report={version:VERSION,phase:m.phase,generation:m.generation,stageVerified:goodProbe,
     frozen:!!state.fence,readyToActivate:ready,activationVerified:active,inventory:state.inventory??[],lastBackgroundError:this.lastError,
-    configuredProjects:Object.keys(m.projects).sort(),requiredNarrativeProjects:m.requiredNarrativeProjects};
+    configuredProjects:Object.keys(m.projects).sort(),requiredNarrativeProjects:m.requiredNarrativeProjects,playtest:state.playtest,retiredProjects:(m.retiredKvProjects??[]).map(k=>k.projectId)};
    if(active)return {runtimeMaintenance:false,runtimeControl:report,legacyRuntimeDisabled:true,
     rpgLabStorage:"google-docs",rpgLabAutonomous:true,rpgLabDocsMigrationEnabled:false,allowRawCommits:false,
     rpgLabDocsMap:JSON.stringify(m.projects),rpgLabDocsArchiveMap:JSON.stringify(m.archives),
@@ -94,7 +95,7 @@ export class ManagedRuntimeControl{
    // A persistent fence makes rollback to writable KV impossible, even if a
    // control document is edited back to 'prepare' or a new worker starts.
    const maintenance=m.phase!=="prepare"||!!state.fence||!!state.activation;
-   return {runtimeMaintenance:maintenance,runtimeControl:report,...(maintenance?{allowWrites:false,allowRawCommits:false}:{})};
+   return {runtimeMaintenance:maintenance,runtimeControl:report,legacyRuntimeDisabled:true,...(maintenance?{allowWrites:false,allowRawCommits:false}:{})};
   }catch(error){
    return {runtimeMaintenance:true,runtimeControl:{version:VERSION,phase:"control_unavailable",error:code(error)},allowWrites:false,allowRawCommits:false};
   }
@@ -126,7 +127,12 @@ export class ManagedRuntimeControl{
      const old=await stage.get(key("inventory"));
      if(!(await stage.atomic().check(old).set(key("inventory"),inventory).commit()).ok)throw Error("LAB_CONTROL_INVENTORY_CONFLICT");
     }
-    if(m.phase==="prepare"){this.lastError=null;return;}
+    if(m.phase==="prepare"){
+     // Owner opt-in; actual gameplay is exclusively in the pinned stage.
+     // Each invocation is bounded, can resume after a worker restart.
+     if(m.playtest&&!s.playtest?.passed)await advanceStagePlaytest(stage);
+     this.lastError=null;return;
+    }
     // Set permanent fence first, then allow time for in-flight old requests to
     // finish. No real turn or old legacy write is permitted while frozen.
     let fence=await stage.get<Fence>(key("fence"));
@@ -143,7 +149,8 @@ export class ManagedRuntimeControl{
     if(s.activation?.version===VERSION&&s.activation.fingerprint===fingerprint){
      this.lastError=null;return; // verified; operator must explicitly set active
     }
-    if(!same(inventory,m.kvProjects))throw Error("LAB_CONTROL_KV_PLAN_NOT_CURRENT");
+    if(!same(inventory,[...m.kvProjects,...(m.retiredKvProjects??[])]))throw Error("LAB_CONTROL_KV_PLAN_NOT_CURRENT");
+    if(m.playtest&&!s.playtest?.passed)throw Error("LAB_CONTROL_STAGE_PLAYTEST_REQUIRED");
     // Disallow a manifest change in the middle of final publication.
     const stillCurrent=async()=>{
      const now=await this.manifest(true);

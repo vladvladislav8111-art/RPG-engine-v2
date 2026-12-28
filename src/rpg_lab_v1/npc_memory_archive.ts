@@ -43,7 +43,7 @@ export function planNpcMemoryWindow(session:LabSession,explicit:RecallPair[]=[])
   if(existing.length>=20){
    const generated=existing.filter(d=>d.nextReviewMinute===undefined&&
     ((d.subjectId.startsWith("schedule.")&&d.reason==="Scheduled action resolved by world rule.")||
-     (d.subjectId.startsWith("reaction.")&&d.reason==="Source-linked response to personally known evidence.")))
+     (d.subjectId.startsWith("reaction.")&&(d.reason==="Source-linked response to personally known evidence."||d.reason==="Cumulative response to distinct personally known evidence."))))
     .sort((a,b)=>a.madeAtMinute-b.madeAtMinute||a.subjectId.localeCompare(b.subjectId));
    const history=new Set(npc.autonomyHistory??[]);
    for(const d of generated.slice(0,existing.length-12)){

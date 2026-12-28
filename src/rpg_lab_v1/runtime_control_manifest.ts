@@ -14,7 +14,7 @@ export type FrozenProject={projectId:string;packRevision:number;sessions:{sessio
 export type CheckpointJob={projectId:string;bundleId:string;expectedSha256:string};
 export type ControlManifest={schema:"RPG_LAB_RUNTIME_CONTROL_V1";generation:number;phase:"prepare"|"freeze"|"active";
  stage:{head:string;archives:string[]};projects:Record<string,string>;archives:Record<string,string[]>;
- kvProjects:FrozenProject[];checkpoints:CheckpointJob[];requiredNarrativeProjects:string[];
+ kvProjects:FrozenProject[];retiredKvProjects?:FrozenProject[];playtest?:boolean;checkpoints:CheckpointJob[];requiredNarrativeProjects:string[];
  freezeNotBefore:string|null};
 const obj=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const good=(x:unknown):x is string=>typeof x==="string"&&ID.test(x)&&!["__proto__","prototype","constructor"].includes(x);
@@ -28,12 +28,14 @@ export async function parseControlManifest(raw:string,stageHash=STAGE_ID_SHA256)
   await checkpointTextHash(m.stage.head)!==stageHash||!Array.isArray(m.stage.archives)||
   !obj(m.projects)||Object.hasOwn(m.projects,"labcore-stage")||!obj(m.archives)||Object.hasOwn(m.archives,"labcore-stage")||
   !Array.isArray(m.kvProjects)||!Array.isArray(m.checkpoints)||!Array.isArray(m.requiredNarrativeProjects)||
-  m.kvProjects.length>49||m.checkpoints.length>49||m.requiredNarrativeProjects.length>49)
+  (m.playtest!==undefined&&typeof m.playtest!=="boolean")||
+  (m.retiredKvProjects!==undefined&&!Array.isArray(m.retiredKvProjects))||
+  m.kvProjects.length+(m.retiredKvProjects?.length??0)>49||m.checkpoints.length>49||m.requiredNarrativeProjects.length>49)
   throw Error("LAB_CONTROL_INVALID");
  const mapping=parseLabDocsMap(JSON.stringify({...m.projects,"labcore-stage":m.stage.head}));
  parseLabDocsArchiveMap(JSON.stringify({...m.archives,"labcore-stage":m.stage.archives}),mapping);
- for(const k of m.kvProjects){
-  if(!obj(k)||!good(k.projectId)||!Object.hasOwn(m.projects,k.projectId)||!rev(k.packRevision)||
+ for(const k of [...m.kvProjects,...(m.retiredKvProjects??[])]){
+  if(!obj(k)||!good(k.projectId)||!rev(k.packRevision)||
      !Array.isArray(k.sessions)||k.sessions.length>100||k.sessions.some(s=>!obj(s)||!good(s.sessionId)||!rev(s.revision))||
      !unique(k.sessions.map(s=>s.sessionId)))throw Error("LAB_CONTROL_KV_PLAN_INVALID");
  }
@@ -41,8 +43,11 @@ export async function parseControlManifest(raw:string,stageHash=STAGE_ID_SHA256)
   if(!obj(j)||!good(j.projectId)||!Object.hasOwn(m.projects,j.projectId)||typeof j.bundleId!=="string"||!DOC.test(j.bundleId)||
    typeof j.expectedSha256!=="string"||!SHA.test(j.expectedSha256))
    throw Error("LAB_CONTROL_CHECKPOINT_PLAN_INVALID");
+ if(m.kvProjects.some(k=>!Object.hasOwn(m.projects,k.projectId))||
+    (m.retiredKvProjects??[]).some(k=>Object.hasOwn(m.projects,k.projectId)))
+  throw Error("LAB_CONTROL_KV_PLAN_INVALID");
  const planned=[...m.kvProjects.map(k=>k.projectId),...m.checkpoints.map(j=>j.projectId)];
- if(!unique(planned)||!unique(m.requiredNarrativeProjects)||m.requiredNarrativeProjects.some(p=>!good(p)||p==="labcore-stage"))
+ if(!unique([...planned,...(m.retiredKvProjects??[]).map(k=>k.projectId)])||!unique(m.requiredNarrativeProjects)||m.requiredNarrativeProjects.some(p=>!good(p)||p==="labcore-stage"))
   throw Error("LAB_CONTROL_PLAN_DUPLICATE");
  if(m.phase!=="prepare"){
   if(!planned.length||typeof m.freezeNotBefore!=="string"||!Number.isFinite(Date.parse(m.freezeNotBefore))||
@@ -56,7 +61,7 @@ export async function activationFingerprint(m:ControlManifest){
  const stable=(x:unknown):unknown=>Array.isArray(x)?x.map(stable):obj(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
  return checkpointTextHash(JSON.stringify(stable({
   stage:m.stage,projects:m.projects,archives:m.archives,kvProjects:m.kvProjects,checkpoints:m.checkpoints,
-  requiredNarrativeProjects:m.requiredNarrativeProjects,freezeNotBefore:m.freezeNotBefore
+  requiredNarrativeProjects:m.requiredNarrativeProjects,freezeNotBefore:m.freezeNotBefore,retiredKvProjects:m.retiredKvProjects??[],playtest:m.playtest??false
  })));
 }
 

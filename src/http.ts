@@ -64,7 +64,7 @@ async function handleRequestScoped(req: Request): Promise<Response> {
       if(pathname==="/"&&req.method==="GET")return json({service:"RPG Lab",status:"ready",storage:config.rpgLabStorage,legacyRuntimeDisabled:true});
       if(pathname==="/health"&&req.method==="GET"){
         if(!authorized(req))return json({error:"unauthorized"},401);
-        return json({ok:true,engineVersion:RULESET_VERSION,saveId:"LAB-DOCS",worldTime:null,sceneId:null,locationId:null,
+        return json({ok:true,engineVersion:RULESET_VERSION,saveId:config.rpgLabStorage==="google-docs"?"LAB-DOCS":"LAB-PREPARE",worldTime:null,sceneId:null,locationId:null,
           storage:config.rpgLabStorage,legacyRuntimeDisabled:true,writesEnabled:config.allowWrites,rawCommitsEnabled:false,runtimeControl:config.runtimeControl,
           worldSimulationV3:"READ_ONLY_PROPOSALS"});
       }

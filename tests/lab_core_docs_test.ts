@@ -365,3 +365,63 @@ Deno.test("Control overlays are isolated between concurrent requests and never m
  ]);
  assert.equal(config.rpgLabStorage,before);assert.equal(config.runtimeControl,null);
 });
+
+Deno.test("Stage-only semantic playtest resumes on actual Docs interface; cumulative evidence, remote reports, independent executed work",async()=>{
+ const {advanceStagePlaytest,STAGE_TEST_TURNS,stagePlaytestKey}=await import("../src/rpg_lab_v1/stage_playtest.ts");
+ const f=new Fake();f.add("doc-stage-001","labcore-stage");
+ const stage=new GoogleDocsLabStorage({"labcore-stage":"doc-stage-001"},f);
+ f.add("doc-untouched-001","alpha");
+ const unrelated=new GoogleDocsLabStorage({alpha:"doc-untouched-001"},f);
+ await unrelated.set(K("alpha"),{revision:91,untouched:true});
+ for(let i=0;i<STAGE_TEST_TURNS;i+=3){
+  const fresh=new GoogleDocsLabStorage({"labcore-stage":"doc-stage-001"},f);
+  const proof=await advanceStagePlaytest(fresh,3);
+  assert.equal(proof.turns,Math.min(i+3,STAGE_TEST_TURNS));
+ }
+ const result=await advanceStagePlaytest(stage,3);
+ assert.equal(result.passed,true);assert.equal(result.projectStatus,"completed");
+ assert.equal(result.reportedOrigins,3);assert.equal(result.escalations,1);assert.equal(result.secretLeaked,false);
+ assert.deepEqual((await stage.get(stagePlaytestKey)).value,result);
+ assert.deepEqual((await unrelated.get(K("alpha"))).value,{revision:91,untouched:true});
+ const writes=f.writes;await advanceStagePlaytest(stage,3);assert.equal(f.writes,writes);
+});
+
+Deno.test("Retired KV projects must be explicit, cannot overlap targets or require a narrative import",async()=>{
+ const {parseControlManifest}=await import("../src/rpg_lab_v1/runtime_control_manifest.ts");
+ const {checkpointTextHash}=await import("../src/rpg_lab_v1/checkpoint_import.ts");
+ const stage={head:"doc-stage-001",archives:[]};
+ const m={schema:"RPG_LAB_RUNTIME_CONTROL_V1",generation:2,phase:"freeze",
+  stage,projects:{alpha:"doc-alpha-target"},archives:{},kvProjects:[{projectId:"alpha",packRevision:3,sessions:[]}],
+  retiredKvProjects:[{projectId:"closed_campaign",packRevision:2,sessions:[{sessionId:"main",revision:42}]}],
+  checkpoints:[],requiredNarrativeProjects:[],freezeNotBefore:"2026-12-28T00:00:00Z",playtest:true};
+ const hash=await checkpointTextHash(stage.head);
+ assert.equal((await parseControlManifest(JSON.stringify(m),hash)).retiredKvProjects?.length,1);
+ await assert.rejects(parseControlManifest(JSON.stringify({...m,retiredKvProjects:m.kvProjects}),hash),/PLAN_INVALID|DUPLICATE/);
+ await assert.rejects(parseControlManifest(JSON.stringify({...m,requiredNarrativeProjects:["closed_campaign"]}),hash),/PLAN_INCOMPLETE/);
+});
+
+Deno.test("More than 256 independent world actions survive a Docs journal rotation",async()=>{
+ const {commitLabCampaignEventInKv}=await import("../src/rpg_lab_v1/http.ts");
+ const {encodeLabPack}=await import("../src/rpg_lab_v1/storage_codec.ts");
+ const {encodeLabSession,decodeLabSession}=await import("../src/rpg_lab_v1/session_storage.ts");
+ const {emptyLabArchiveDocument}=await import("../src/rpg_lab_v1/google_docs_storage.ts");
+ const {f}=setup();const slots=Array.from({length:4},(_,i)=>"doc-alpha-world-archive-"+i);
+ slots.forEach((id,i)=>f.docs.set(id,{text:emptyLabArchiveDocument("alpha",i),rev:1}));
+ const db=new GoogleDocsLabStorage({alpha:"doc-alphabet"},f,true,{alpha:slots});
+ const pack:import("../src/rpg_lab_v1/engine.ts").LabPack={
+  schema:"RPG_LAB_PACK_V1",projectId:"alpha",worldId:"test.space",formulas:{},resources:{},lootTables:{},prices:{},
+  economy:{taxRate:0},locations:{port:{name:"Port",kind:"room",neighbors:{}}},
+  npcProfiles:{crew:{name:"Crew",canonRef:"canon.crew",traits:["dutiful"],goals:["audit"],knownFacts:[]}},progression:{}};
+ const session:import("../src/rpg_lab_v1/session.ts").LabSession={schema:"RPG_LAB_SESSION_V1",projectId:"alpha",sessionId:"main",
+  gameClock:"D1 00:00",player:{resources:{},stats:{},inventory:{},locationId:"port"},discovered:["port"],npcs:{},events:[],worldEvents:[]};
+ await db.atomic().set(["rpg-lab-v1","projects","alpha"],await encodeLabPack(pack,1,true)).set(K("alpha"),await encodeLabSession(session,pack,1,true)).commit();
+ // 24 turns * 12 independent actions yields 288 entries; no artificial GM
+ // reminders are needed to preserve the oldest executed actions.
+ for(let i=1;i<=24;i++)await withLabDocsScope(()=>commitLabCampaignEventInKv(db,{projectId:"alpha",sessionId:"main",expectedRevision:i,
+  event:{sourceRef:"turn"+i,time:"D1 00:"+String(i).padStart(2,"0"),kind:"player_turn",summary:"Time passed.",knownBy:[],gmConfirmed:true,
+   worldActions:Array.from({length:12},(_,j)=>({npcId:"crew",action:"Audit "+i+"-"+j,outcome:"Recorded.",privacy:"hidden" as const}))}}));
+ const loaded=await decodeLabSession((await db.get<import("../src/rpg_lab_v1/session_storage.ts").LabSessionStored>(K("alpha"))).value!,pack);
+ let count=loaded.worldEvents?.length??0;
+ for await(const row of db.list<NonNullable<typeof loaded.worldEvents>>({prefix:["rpg-lab-v1","world_event_archive","alpha","main"]}))count+=row.value.length;
+ assert.equal(count,288);assert.ok(loaded.worldEvents!.length<256);
+});

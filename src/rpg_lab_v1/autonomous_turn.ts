@@ -5,7 +5,7 @@ import {elapsedLabMs} from "./game_clock.ts";
  * remain unresolved rather than being invented by the narrator or scheduler.
  */
 import type {LabPack} from "./engine.ts";
-import type {LabSession} from "./session.ts";
+import type {LabSession,LabMemory} from "./session.ts";
 import {narrativeMinute,type LabConfirmedEvent} from "./events.ts";
 import {dueLabWorldProjects,allowedLabProjectTransition,isOpenProject,type LabNpcDecisionStance,type LabProjectStatus} from "./living_world.ts";
 import type {LabTurnWithPlan} from "./turn_guard.ts";
@@ -16,7 +16,11 @@ const positive=(x:unknown):x is number=>Number.isSafeInteger(x)&&Number(x)>0&&Nu
 export type LabAutonomyRules={
  publicRumors?:{delayMinutes:number;maxPerTurn:number};
  reactions?:{id:string;actorId:string;terms:string[];minimum:"notable"|"transformative";
-  stance:LabNpcDecisionStance;action:string;outcome:string;delayMinutes:number}[];
+  stance:LabNpcDecisionStance;action:string;outcome:string;delayMinutes:number;
+  /** Distinct attributed source events, not number of retellings or fact rows.
+   * Each notable origin is 1 point, transformative is 3. */
+  cumulative?:{minOrigins:number;minScore:number;project?:{id:string;title:string;stage:string;reviewMinutes:number}}}[];
+ reports?:{id:string;speakerId:string;listenerId:string;terms:string[];delayMinutes:number}[];
  projects?:{projectId:string;fromStage:string;toStage:string;status:LabProjectStatus;
   action:string;outcome:string;nextReviewMinutes?:number;blockerReason?:string}[];
  scheduled?:{id:string;actorId:string;minute:number;action:string;outcome:string;
@@ -24,12 +28,12 @@ export type LabAutonomyRules={
 };
 const stances=["accept","refuse","counteroffer","defer","challenge","withdraw","ignore","approach","confront","cooperate","avoid"];
 export function validateAutonomyRules(r:LabAutonomyRules,pack:LabPack){
- if(!r||typeof r!=="object"||Array.isArray(r)||Object.keys(r).some(k=>!["publicRumors","reactions","projects","scheduled"].includes(k)))
+ if(!r||typeof r!=="object"||Array.isArray(r)||Object.keys(r).some(k=>!["publicRumors","reactions","projects","scheduled","reports"].includes(k)))
   throw Error("LAB_AUTONOMY_RULES_INVALID");
  if(r.publicRumors&&(!positive(r.publicRumors.delayMinutes)||
   !Number.isInteger(r.publicRumors.maxPerTurn)||r.publicRumors.maxPerTurn<1||r.publicRumors.maxPerTurn>4))
   throw Error("LAB_AUTONOMY_RUMOR_RULE_INVALID");
- for(const [key,rows] of [["reactions",r.reactions],["projects",r.projects],["scheduled",r.scheduled]] as const)
+ for(const [key,rows] of [["reactions",r.reactions],["projects",r.projects],["scheduled",r.scheduled],["reports",r.reports]] as const)
   if(rows!==undefined&&(!Array.isArray(rows)||rows.length>128))throw Error("LAB_AUTONOMY_RULE_LIMIT:"+key);
  const ids=new Set<string>();
  for(const x of r.reactions??[]){
@@ -37,8 +41,30 @@ export function validateAutonomyRules(r:LabAutonomyRules,pack:LabPack){
     !x.terms.length||x.terms.length>12||!x.terms.every(t=>text(t,80))||
     !["notable","transformative"].includes(x.minimum)||!stances.includes(x.stance)||
     !text(x.action,150)||!text(x.outcome,400)||
-    !Number.isInteger(x.delayMinutes)||x.delayMinutes<0||x.delayMinutes>10080)
+    !Number.isInteger(x.delayMinutes)||x.delayMinutes<0||x.delayMinutes>10080||
+    (x.cumulative!==undefined&&(!x.cumulative||typeof x.cumulative!=="object"||
+     !Number.isInteger(x.cumulative.minOrigins)||x.cumulative.minOrigins<1||x.cumulative.minOrigins>12||
+     !Number.isInteger(x.cumulative.minScore)||x.cumulative.minScore<1||x.cumulative.minScore>36||
+     x.id.length>60||
+     (x.cumulative.project!==undefined&&(!good(x.cumulative.project.id)||!text(x.cumulative.project.title,180)||
+      !text(x.cumulative.project.stage,240)||!positive(x.cumulative.project.reviewMinutes))))))
    throw Error("LAB_AUTONOMY_REACTION_RULE_INVALID");
+  ids.add(x.id);
+ }
+ const projectIds=new Set<string>();
+ for(const x of r.reactions??[]){
+  const p=x.cumulative?.project;
+  if(p){
+   if(projectIds.has(p.id)||!r.projects?.some(rule=>rule.projectId===p.id&&rule.fromStage===p.stage))
+    throw Error("LAB_AUTONOMY_REACTION_PROJECT_UNCONFIGURED");
+   projectIds.add(p.id);
+  }
+ }
+ for(const x of r.reports??[]){
+  if(!good(x.id)||ids.has(x.id)||x.speakerId===x.listenerId||
+   !pack.npcProfiles[x.speakerId]||!pack.npcProfiles[x.listenerId]||!Array.isArray(x.terms)||
+   !x.terms.length||x.terms.length>12||!x.terms.every(t=>text(t,80))||!positive(x.delayMinutes))
+   throw Error("LAB_AUTONOMY_REPORT_RULE_INVALID");
   ids.add(x.id);
  }
  for(const x of r.scheduled??[]){
@@ -118,18 +144,28 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
  const obsolete=new Set(facts.flatMap(f=>f.supersedesFactId?[f.supersedesFactId]:[]));
  for(const rule of rules.reactions??[]){
   const state=session.npcs[rule.actorId];
+  const signals=new Map<string,{factId:string;memory:Pick<LabMemory,"sourceRef"|"learnedAt"|"confidence">;score:number}>();
   for(const fact of facts){
    if(obsolete.has(fact.factId))continue;
    if(fact.significance==="routine"||(rule.minimum==="transformative"&&fact.significance!=="transformative"))continue;
    if(!rule.terms.some(t=>(fact.statement+" "+fact.scope).toLowerCase().includes(t.toLowerCase())))continue;
    const witness=fact.sourceRef===event.sourceRef&&fact.observedBy.includes(rule.actorId)&&event.knownBy.includes(rule.actorId)?
     (event.observations??[]).find(o=>o.npcId===rule.actorId&&["seen","heard","experienced"].includes(o.channel)):undefined;
-   const memory=state?.memories.find(m=>m.sourceRef===fact.sourceRef||m.relayedSourceRef===fact.sourceRef||m.originSourceRef===fact.sourceRef)??
+   const memory=state?.memories.find(m=>memoryOrigin(m)===fact.sourceRef&&m.knownBy.includes(rule.actorId)&&rule.terms.some(t=>(m.perceivedFact??m.summary).toLowerCase().includes(t.toLowerCase())))??
     (witness?{sourceRef:event.sourceRef,learnedAt:witness.learnedAt,confidence:witness.confidence,perceivedFact:witness.perceivedFact,summary:witness.perceivedFact}:undefined);
    if(!memory||memory.confidence==="disproved"||memory.confidence==="doubted"||
      !rule.terms.some(t=>(memory.perceivedFact??memory.summary).toLowerCase().includes(t.toLowerCase())))continue;
    const learned=elapsedLabMs(memory.learnedAt,event.time);
    if(learned===null||learned<rule.delayMinutes*60000)continue;
+   if(rule.cumulative){
+    // Ledger significance does not imply the NPC knows it. Only established
+    // observations count toward escalation; relays remain attributed reports.
+    if(fact.level!=="established"||!["observed","measured"].includes(fact.kind))continue;
+    const origin=fact.sourceRef,score=fact.significance==="transformative"?3:1;
+    const prior=signals.get(origin);
+    if(!prior||prior.score<score)signals.set(origin,{factId:fact.factId,memory,score});
+    continue;
+   }
    const subjectId=("reaction."+rule.id+"."+fact.factId).slice(0,80);
    // Refuse ambiguous truncation rather than alias two different discoveries.
    if(subjectId!=="reaction."+rule.id+"."+fact.factId){receipt.deferred++;continue;}
@@ -140,9 +176,49 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
     reason:"Source-linked response to personally known evidence.",evidenceRefs:[memory.sourceRef],privacy:"private"});
    receipt.reactionIds.push(rule.id+"."+fact.factId);break;
   }
+  if(rule.cumulative){
+   const c=rule.cumulative,subjectId="reaction."+rule.id+".cumulative";
+   const strongest=[...signals.entries()].sort((a,b)=>b[1].score-a[1].score||a[0].localeCompare(b[0])).slice(0,12);
+   const score=strongest.reduce((n,[,v])=>n+v.score,0);
+   if(strongest.length<c.minOrigins||score<c.minScore||
+     state?.decisions?.[subjectId]||state?.autonomyHistory?.includes(subjectId)||
+     decisions.some(x=>x.npcId===rule.actorId&&x.subjectId===subjectId))continue;
+   if(world.length>=12||decisions.length>=24||!decisionRoom(rule.actorId)||
+      (c.project&&(changes.length>=24||session.worldProjects?.[c.project.id]||changes.some(x=>x.projectId===c.project!.id)))){receipt.deferred++;continue;}
+   world.push({npcId:rule.actorId,action:rule.action,outcome:rule.outcome,privacy:"hidden"});
+   decisions.push({npcId:rule.actorId,subjectId,stance:rule.stance,
+    reason:"Cumulative response to distinct personally known evidence.",
+    evidenceRefs:[...new Set(strongest.map(([,v])=>v.memory.sourceRef))],privacy:"private"});
+   if(c.project)changes.push({projectId:c.project.id,expectedRevision:0,record:{
+    ownerNpcId:rule.actorId,originRef:event.sourceRef,title:c.project.title,stage:c.project.stage,status:"accepted",privacy:"hidden",
+    startedMinute:to,lastReviewMinute:to,nextReviewMinute:to+c.project.reviewMinutes,revision:1,latestEvidenceRef:event.sourceRef}});
+   receipt.reactionIds.push(rule.id+".cumulative");
+  }
  }
  // Public news: one hop, same confirmed location, elapsed delay, no
  // private leaks; use actual relay and observation validators.
+ // Explicit channels (mail, dispatch, institutional reporting) can reach
+ // distant actors after their own latency. They do not grant world knowledge.
+ if(elapsed>0)for(const route of rules.reports??[]){
+  if(receipt.relays.length>=4||observations.length>=32||interactions.length>=12||relays.length>=12)break;
+  const speaker=session.npcs[route.speakerId],listener=session.npcs[route.listenerId];
+  if(!speaker||!listener||observations.some(x=>x.npcId===route.listenerId)||
+   event.npcPositions?.some(x=>x.npcId===route.speakerId||x.npcId===route.listenerId))continue;
+  const source=speaker.memories.find(m=>m.privacy==="public"&&["important","life_defining"].includes(m.salience??"")&&
+   !["disproved","doubted"].includes(m.confidence??"")&&
+   route.terms.some(t=>(m.perceivedFact??m.summary).toLowerCase().includes(t.toLowerCase()))&&
+   (elapsedLabMs(m.learnedAt,event.time)??-1)>=route.delayMinutes*60000&&
+   !knownOrigins.has(route.listenerId+"|"+memoryOrigin(m))&&
+   !listener.memories.some(o=>memoryOrigin(o)===memoryOrigin(m)));
+  if(!source)continue;
+  const relay={speakerNpcId:route.speakerId,listenerNpcId:route.listenerId,sourceMemoryRef:source.sourceRef,routeId:route.id};
+  relays.push(relay);receipt.relays.push(relay);
+  interactions.push({initiatorNpcId:route.speakerId,recipientNpcId:route.listenerId,action:"Delivered authorized report",
+   outcome:"The recipient received the attributed report; its claims remain unverified.",salience:"important",privacy:"small_group"});
+  observations.push({npcId:route.listenerId,channel:"report",perceivedFact:(source.perceivedFact??source.summary).slice(0,600),
+   learnedAt:event.time,sourceActor:route.speakerId,relayedSourceRef:source.sourceRef,confidence:"uncertain",
+   salience:"important",privacy:"public",...(listener.locationId?{locationId:listener.locationId}:{})});
+ }
  if(rules.publicRumors&&elapsed>0){
   const cfg=rules.publicRumors;
   for(const [speakerId,speaker] of Object.entries(session.npcs)){
@@ -180,6 +256,6 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
  // Every actor is evaluated against configured schedules/rules, irrespective
  // of the protagonist's current scene. Undefined rules never imply an act.
  receipt.reviewedActors=[...new Set([...(rules.scheduled??[]).map(r=>r.actorId),
-  ...(rules.reactions??[]).map(r=>r.actorId),...receipt.projectIds.map(id=>session.worldProjects![id].ownerNpcId)])].sort();
+  ...(rules.reactions??[]).map(r=>r.actorId),...(rules.reports??[]).flatMap(r=>[r.speakerId,r.listenerId]),...receipt.projectIds.map(id=>session.worldProjects![id].ownerNpcId)])].sort();
  return {event:combined,receipt,active:true};
 }

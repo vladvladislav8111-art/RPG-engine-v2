@@ -382,7 +382,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   if(!duplicate)break;
   if(i>=15){
    // Exhausted query budget: defer rumor circulation only, preserve other rules.
-   const noRumor={...pack,autonomyRules:{...pack.autonomyRules,publicRumors:undefined}};
+   const noRumor={...pack,autonomyRules:{...pack.autonomyRules,publicRumors:undefined,reports:undefined}};
    auto=planAutonomousTurn(noRumor,planned.working,autoInput,knownOrigins);auto.receipt.deferred++;break;
   }
   auto=planAutonomousTurn(pack,planned.working,autoInput,knownOrigins);

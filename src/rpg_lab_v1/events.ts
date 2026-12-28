@@ -68,6 +68,8 @@ export type LabRumorRelay={
  speakerNpcId:string;listenerNpcId:string;sourceMemoryRef:string;
  /** A private confidence can be betrayed, but a deliberate breach must be recorded. */
  breachConfidence?:true;
+ /** Exact preconfigured remote reporting channel. */
+ routeId?:string;
 };
 export type LabIndependentAction={npcId:string;action:string;outcome:string;
  locationId?:string;privacy:"public"|"hidden"};
@@ -412,7 +414,8 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
           !event.knownBy.includes(x)))))
    throw Error("LAB_NPC_INTERACTION_INVALID");
   if(interaction.locationId!==undefined&&!pack.locations[interaction.locationId])throw Error("LAB_NPC_INTERACTION_LOCATION_UNKNOWN");
-  const contactLocation=interaction.locationId??event.locationId;
+  const remoteRoute=event.rumorRelays?.some(r=>r.routeId&&r.speakerNpcId===interaction.initiatorNpcId&&r.listenerNpcId===interaction.recipientNpcId);
+  const contactLocation=interaction.locationId??(remoteRoute?undefined:event.locationId);
   const listeners=new Set([interaction.initiatorNpcId,interaction.recipientNpcId,
     ...(interaction.witnessNpcIds??[])]);
   for(const npcId of listeners){
@@ -515,7 +518,17 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   if(!paired||!relayed)throw Error("LAB_RUMOR_ENCOUNTER_MISSING");
   const from=session.npcs[relay.speakerNpcId]?.locationId;
   const to=session.npcs[relay.listenerNpcId]?.locationId;
-  if(from&&to&&from!==to&&
+  if(relay.routeId!==undefined){
+   const rule=pack.autonomyRules?.reports?.find(r=>r.id===relay.routeId&&r.speakerId===relay.speakerNpcId&&r.listenerId===relay.listenerNpcId);
+   if(!rule||source.privacy!=="public"||["disproved","doubted"].includes(source.confidence??"")||
+      (elapsedLabMs(source.learnedAt,event.time)??-1)<rule.delayMinutes*60000||
+      !rule.terms.some(t=>(source.perceivedFact??source.summary).toLowerCase().includes(t.toLowerCase()))||
+      !observations.some(o=>o.npcId===relay.listenerNpcId&&o.sourceActor===relay.speakerNpcId&&
+        o.relayedSourceRef===relay.sourceMemoryRef&&o.channel==="report"&&o.confidence==="uncertain"&&
+        o.perceivedFact===(source.perceivedFact??source.summary).slice(0,600)))
+    throw Error("LAB_RUMOR_REPORT_ROUTE_INVALID");
+  }
+  if(from&&to&&from!==to&&relay.routeId===undefined&&
     !positions.some(x=>x.npcId===relay.speakerNpcId||x.npcId===relay.listenerNpcId))
    throw Error("LAB_RUMOR_REMOTE_CONTACT_NOT_ESTABLISHED");
  }
