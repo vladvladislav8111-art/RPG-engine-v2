@@ -19,13 +19,14 @@ async function boundedBytes(stream:ReadableStream<Uint8Array>,limit:number):Prom
  const buffer=new Uint8Array(total);let p=0;
  for(const part of parts){buffer.set(part,p);p+=part.length;}return buffer;
 }
-export async function encodeLabPack(pack:LabPack,revision:number):Promise<LabStored>{
+export async function encodeLabPack(pack:LabPack,revision:number,documentStorage=false):Promise<LabStored>{
  validateLabPack(pack);
  if(!Number.isSafeInteger(revision)||revision<0)throw Error("LAB_PACK_CODEC_REVISION");
  const json=encoder.encode(JSON.stringify(pack));
  const metadata={revision,updatedAt:new Date().toISOString(),
   projectId:pack.projectId,worldId:pack.worldId};
- if(json.byteLength<=45000)return {...metadata,pack};
+ // Docs compresses and checksums its entire transaction image; do not impose the KV per-value compression ceiling.
+ if(documentStorage||json.byteLength<=45000)return {...metadata,pack};
  const zipped=await boundedBytes(new Blob([json]).stream().pipeThrough(new CompressionStream("gzip")),60000);
  return {...metadata,packedGzip:zipped,codec:"gzip-v1"};
 }
@@ -41,3 +42,4 @@ export async function decodeLabPack(stored:LabStored):Promise<LabPack>{
   throw Error("LAB_PACK_CODEC_PROJECT_MISMATCH");
  return pack;
 }
+

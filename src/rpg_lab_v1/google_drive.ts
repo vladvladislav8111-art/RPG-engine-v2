@@ -111,3 +111,21 @@ export async function downloadDriveText(file:GoogleFileMeta):Promise<DriveFileTe
  return {id,name:file.name,mimeType:type,modifiedTime:file.modifiedTime??"",...source};
 }
 
+
+/** Exact native Docs text export used only by the explicit checkpoint importer.
+ * The caller must compute the receipt from the same UTF-8 export representation. */
+export async function readExactCheckpointDocument(documentId:string):Promise<string>{
+ const id=validateGoogleId(documentId);
+ const r=await access("https://www.googleapis.com/drive/v3/files/"+encodeURIComponent(id)+"/export?mimeType=text%2Fplain");
+ const reader=r.body?.getReader();
+ if(!reader)throw Error("LAB_GOOGLE_EMPTY_BODY");
+ let bytes=0,text="";const decoder=new TextDecoder("utf-8",{fatal:true});
+ try{
+  for(;;){
+   const {done,value}=await reader.read();if(done)break;
+   bytes+=value.byteLength;if(bytes>4_000_000){await reader.cancel();throw Error("LAB_GOOGLE_TEXT_LIMIT");}
+   text+=decoder.decode(value,{stream:true});
+  }
+  return text+decoder.decode();
+ }finally{reader.releaseLock();}
+}

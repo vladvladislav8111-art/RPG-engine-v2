@@ -42,6 +42,7 @@ export const config = {
   rpgLabStorage: rawEnv("RPG_LAB_STORAGE") ?? "kv",
   rpgLabDocsMap: rawEnv("RPG_LAB_DOCS_MAP") ?? "",
   rpgLabDocsArchiveMap: rawEnv("RPG_LAB_DOCS_ARCHIVE_MAP") ?? "{}",
+  rpgLabCheckpointMap: rawEnv("RPG_LAB_DOCS_CHECKPOINT_MAP") ?? "{}",
   rpgLabDocsMigrationEnabled: (rawEnv("RPG_LAB_DOCS_MIGRATION_ENABLED")??"false").toLowerCase()==="true",
   rpgLabAutonomous: (rawEnv("RPG_LAB_AUTONOMOUS") ?? "false").toLowerCase() === "true",
   legacyRuntimeDisabled: legacyDisabled,

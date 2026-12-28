@@ -1,3 +1,6 @@
+import {proveLabDocsStorage} from "./docs_probe.ts";
+import {importReconciledCheckpoint,parseCheckpointMap} from "./checkpoint_import.ts";
+import {readExactCheckpointDocument} from "./google_drive.ts";
 import {planNpcMemoryWindow,eventMemoryRefs,recallOwnedMemoryRefs,addMemoryArchiveRows,addDecisionArchiveRows,knownArchivedOrigin,memoryOrigin,readArchivedNpcMemories} from "./npc_memory_archive.ts";
 import {resolveLabContinuousProcesses} from "./continuous_process.ts";
 import {exportLabProjectBackup,restoreProjectBackupToDocs} from "./project_backup.ts";
@@ -145,7 +148,7 @@ export async function installFreshDanmachiWorld(projectId:string){
  const kv=await storage(),key=keyOf(projectId);
  const saved=await kv.get<LabStored>(key);
  if(saved.value)throw Error("LAB_NEW_WORLD_ID_ALREADY_EXISTS");
- const value=await encodeLabPack(pack,1);
+ const value=await encodeLabPack(pack,1,kv.backend==="google-docs");
  const done=await kv.atomic().check({key,versionstamp:saved.versionstamp})
    .set(key,value).commit();
  if(!done.ok)throw Error("LAB_REVISION_CONFLICT");
@@ -233,7 +236,7 @@ export async function createLabCampaign(args:{
  const kv=await storage(),key=[ROOT,"sessions",projectId,sessionId];
  const existing=await kv.get<LabSessionStored>(key);
  if(existing.value)throw Error("LAB_CAMPAIGN_ALREADY_EXISTS");
- const value=await encodeLabSession(session,pack,1);
+ const value=await encodeLabSession(session,pack,1,kv.backend==="google-docs");
  const head=await prepareLabSessionHead(kv,projectId,sessionId,value);
  const done=await kv.atomic().check({key,versionstamp:existing.versionstamp}).set(key,head).commit();
  if(!done.ok)throw Error("LAB_REVISION_CONFLICT");
@@ -302,7 +305,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   if(await migrationStateHash(original)!==point.sessionSha256)throw Error("CHROMA_RESTORE_POINT_CORRUPT");
   const {playerSystem:_,...journal}=event;
   const restored=applyGuardedLabEvent(original,pack,journal,expectedRevision).next;
-  const encoded=await encodeLabSession(restored,pack,expectedRevision+1);
+  const encoded=await encodeLabSession(restored,pack,expectedRevision+1,kv.backend==="google-docs");
   const head=await prepareLabSessionHead(kv,projectId,sessionId,encoded);
   const done=await kv.atomic()
    .check({key,versionstamp:existing.versionstamp})
@@ -388,7 +391,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
  const next=checked.next;
  const huntReceipt=event.playerSystem?.kind==="hunt_batch"?next.player.jinwoo?.lastHuntBatch:undefined;
  if(huntReceipt&&huntReceipt.sourceRef!==event.sourceRef)throw Error("HUNT_RECEIPT_SOURCE_MISMATCH");
- const value=await encodeLabSession(next,pack,expectedRevision+1);
+ const value=await encodeLabSession(next,pack,expectedRevision+1,kv.backend==="google-docs");
  const head=await prepareLabSessionHead(kv,projectId,sessionId,value);
  let tx=kv.atomic()
   .check({key:keyOf(projectId),versionstamp:project.versionstamp})
@@ -478,16 +481,35 @@ export async function readLabConfirmedEvent(projectId:string,sessionId:string,so
    readOnly:true,legacySaveTouched:false};
  }
  const kv=await storage();
- const result=await kv.get<{revision:number;event:LabConfirmedEvent;huntReceipt?:HuntReceipt}>([
+ const result=await kv.get<{revision:number;event:LabConfirmedEvent;huntReceipt?:HuntReceipt;importedHistory?:boolean}>([
   ROOT,"event_refs",projectId,sessionId,sourceRef]);
  if(!result.value)throw Error("LAB_EVENT_NOT_FOUND");
  return {projectId,sessionId,revision:result.value.revision,
-  event:result.value.event,...(result.value.huntReceipt?{huntReceipt:result.value.huntReceipt}:{}),readOnly:true,legacySaveTouched:false};
+  event:result.value.event,...(result.value.importedHistory?{importedHistory:true,engineCertified:false}:{}),...(result.value.huntReceipt?{huntReceipt:result.value.huntReceipt}:{}),readOnly:true,legacySaveTouched:false};
 }
 
 export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLabCampaignEvent,openStorage=storage):Promise<Response>{
  try{
   const kv=await openStorage(),path=url.pathname;
+  if(path==="/rpg-lab/v1/docs-probe"&&req.method==="POST"){
+   if(kv.backend!=="google-docs"||!config.rpgLabDocsMigrationEnabled||!config.allowWrites)
+    throw Error("LAB_DOCS_MIGRATION_DISABLED");
+   const body=await limited(req);
+   if(!obj(body)||body.confirm!=="PROBE_EMPTY_LABCORE_STAGE")throw Error("LAB_DOCS_PROBE_CONFIRMATION_REQUIRED");
+   return reply(await proveLabDocsStorage(kv));
+  }
+  if(path==="/rpg-lab/v1/import-checkpoint"&&req.method==="POST"){
+   if(kv.backend!=="google-docs"||!config.rpgLabDocsMigrationEnabled||!config.allowWrites)
+    throw Error("LAB_DOCS_MIGRATION_DISABLED");
+   const body=await limited(req);
+   if(!obj(body)||!["VALIDATE_RECONCILED_CHECKPOINT","IMPORT_RECONCILED_CHECKPOINT"].includes(String(body.confirm))||
+    typeof body.projectId!=="string"||typeof body.expectedSha256!=="string")
+    throw Error("LAB_CHECKPOINT_CONFIRMATION_REQUIRED");
+   const configured=parseCheckpointMap(config.rpgLabCheckpointMap)[body.projectId];
+   if(!configured)throw Error("LAB_CHECKPOINT_PROJECT_NOT_CONFIGURED");
+   return reply(await importReconciledCheckpoint(kv,body.projectId,configured,body.expectedSha256,
+    readExactCheckpointDocument,body.confirm==="IMPORT_RECONCILED_CHECKPOINT"));
+  }
   if(path==="/rpg-lab/v1/migrate-project-to-docs"&&req.method==="POST"){
    if(kv.backend!=="google-docs"||!config.rpgLabDocsMigrationEnabled||!config.allowWrites)
     throw Error("LAB_DOCS_MIGRATION_DISABLED");
@@ -696,7 +718,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
      await decodeLabSessionFromKv(kv,projectId,sessionId,current.value,pack):null;
     assertLabDirectSessionPutAllowed(previous,session);
     if(session.sessionId!==sessionId)throw Error("LAB_SESSION_ID_MISMATCH");
-    const value=await encodeLabSession(session,pack,(current.value?.revision??0)+1);
+    const value=await encodeLabSession(session,pack,(current.value?.revision??0)+1,kv.backend==="google-docs");
     const head=await prepareLabSessionHead(kv,projectId,sessionId,value);
     const commit=await kv.atomic().check({key:sessionKey,versionstamp:current.versionstamp}).set(sessionKey,head).commit();
     if(!commit.ok)throw Error("LAB_REVISION_CONFLICT");
@@ -748,7 +770,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
     pack=validateLabPack(data.pack as LabPack);
    }
    if(pack.projectId!==projectId)throw Error("LAB_PROJECT_MISMATCH");
-   const value=await encodeLabPack(pack,(current.value?.revision??0)+1);
+   const value=await encodeLabPack(pack,(current.value?.revision??0)+1,kv.backend==="google-docs");
    const commit=await kv.atomic().check({key:kvKey,versionstamp:current.versionstamp}).set(kvKey,value).commit();
    if(!commit.ok)throw Error("LAB_REVISION_CONFLICT");
    return reply({ok:true,projectId,revision:value.revision,updatedAt:value.updatedAt,saved:true,legacySaveTouched:false});

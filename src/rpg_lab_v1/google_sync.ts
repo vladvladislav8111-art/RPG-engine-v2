@@ -49,7 +49,7 @@ export async function connectGoogleProject(kv:LabStorage,projectId:string,folder
  const read=await downloadAll(files);
  const currentPack=await decodeLabPack(current.value);
  const result=mergeGoogleProjectSources(currentPack,read.texts);
- const updated=await encodeLabPack(result.pack,current.value.revision+1);
+ const updated=await encodeLabPack(result.pack,current.value.revision+1,kv.backend==="google-docs");
  const binding:GoogleProjectBinding={
   folderId,folderName:folder.name,autoSync,lastCheckedAt:Date.now(),signature:signature(files),
   fileIds:files.map(f=>f.id),imported:result.imported,skipped:[...result.skipped,...read.skipped],
@@ -61,7 +61,7 @@ export async function connectGoogleProject(kv:LabStorage,projectId:string,folder
   .check({key:k,versionstamp:current.versionstamp})
   .check({key:bind,versionstamp:old.versionstamp})
   .check({key:base,versionstamp:existingBaseline.versionstamp})
-  .set(k,updated).set(bind,binding).set(base,await encodeLabPack(currentPack,0))
+  .set(k,updated).set(bind,binding).set(base,await encodeLabPack(currentPack,0,kv.backend==="google-docs"))
   .set(sourceKey(projectId),index).commit();
  if(!done.ok)throw Error("LAB_REVISION_CONFLICT");
  return {connected:true,projectId,folderName:folder.name,revision:updated.revision,
@@ -90,7 +90,7 @@ export async function syncGoogleProject(kv:LabStorage,projectId:string,expectedR
  const read=await downloadAll(files);
  const baselinePack=(baseline.value as LabPack).schema==="RPG_LAB_PACK_V1"?validateLabPack(baseline.value as LabPack):await decodeLabPack(baseline.value as LabStored);
  const merged=mergeGoogleProjectSources(baselinePack,read.texts);
- const updated=await encodeLabPack(merged.pack,packEntry.value.revision+1);
+ const updated=await encodeLabPack(merged.pack,packEntry.value.revision+1,kv.backend==="google-docs");
  const newBinding:GoogleProjectBinding={...binding,lastCheckedAt:Date.now(),signature:nextSignature,
   fileIds:files.map(f=>f.id),imported:merged.imported,skipped:[...merged.skipped,...read.skipped]};
  const index:GoogleSourceIndex={projectId,notes:merged.notes,modifiedAt:updated.updatedAt};

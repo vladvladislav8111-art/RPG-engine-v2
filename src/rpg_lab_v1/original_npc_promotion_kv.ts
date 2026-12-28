@@ -72,9 +72,9 @@ export async function promoteOriginalNpcInKv(kv:LabStorage,args:LabPromoteOrigin
   historical.push(eventProjection(ev));
  }
  const preview=previewOriginalNpcPromotion(pack,session,seed,profile,historical);
- const nextPack=await encodeLabPack(preview.proposedPack,args.expectedPackRevision+1);
+ const nextPack=await encodeLabPack(preview.proposedPack,args.expectedPackRevision+1,kv.backend==="google-docs");
  const nextSession=await encodeLabSession(
-  preview.proposedSession,preview.proposedPack,args.expectedSessionRevision+1);
+  preview.proposedSession,preview.proposedPack,args.expectedSessionRevision+1,kv.backend==="google-docs");
  const sessionHead=await prepareLabSessionHead(kv,projectId,sessionId,nextSession);
  const done=await kv.atomic()
   .check({key:projectKey,versionstamp:savedPack.versionstamp})

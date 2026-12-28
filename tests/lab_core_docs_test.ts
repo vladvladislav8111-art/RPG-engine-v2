@@ -243,3 +243,59 @@ Deno.test("Google Docs 429 reads retry with bounded delay; write is never silent
  await assert.rejects(api.replace("doc-alphabet",base,"next"),/RATE_LIMIT/);
  assert.deepEqual(methods,["GET","GET","POST"]);
 });
+
+Deno.test("Explicit external Docs checkpoint import is atomic and refuses stale source, incomplete coverage and duplicate import",async()=>{
+ const {importReconciledCheckpoint,checkpointTextHash,CHECKPOINT_SECTIONS}=await import("../src/rpg_lab_v1/checkpoint_import.ts");
+ const {f,db}=setup(),sourceId="source-document-001",bundleId="bundle-document-001";
+ const pack:import("../src/rpg_lab_v1/engine.ts").LabPack={
+  schema:"RPG_LAB_PACK_V1",projectId:"alpha",worldId:"test.space",formulas:{},resources:{fuel:{min:0,max:1000}},
+  lootTables:{},prices:{},economy:{taxRate:0},locations:{port:{name:"Port",kind:"room",neighbors:{}}},npcProfiles:{},progression:{}};
+ const session:import("../src/rpg_lab_v1/session.ts").LabSession={
+  schema:"RPG_LAB_SESSION_V1",projectId:"alpha",sessionId:"main",gameClock:"742.198 10:34:12.123",roleplayGuard:"strict",
+  player:{resources:{fuel:887.5},stats:{},inventory:{},locationId:"port"},discovered:["port"],npcs:{},
+  events:[{sourceRef:"T0300",summary:"Existing saved scene.",time:"742.198 10:34:12.123",knownBy:[]}],worldEvents:[]};
+ const source="frozen journal: fuel 887.5",sources=[{documentId:sourceId,sha256:await checkpointTextHash(source),sections:[...CHECKPOINT_SECTIONS]}];
+ const b={schema:"LAB_RECONCILED_CHECKPOINT_V1",projectId:"alpha",sessionId:"main",checkpointRef:"T0300",sources,unresolved:[],pack,session,
+  historicalSourceRefs:["T0001","T0300"]};
+ let raw=JSON.stringify(b),current=source;
+ const reader=async(id:string)=>id===bundleId?raw:current;
+ const run=async(commit:boolean)=>importReconciledCheckpoint(db,"alpha",bundleId,await checkpointTextHash(raw),reader,commit);
+ current+=" changed";await assert.rejects(run(true),/SOURCE_CHANGED/);assert.equal(f.writes,0);current=source;
+ raw=JSON.stringify({...b,unresolved:["inventory"]});await assert.rejects(run(true),/INCOMPLETE/);assert.equal(f.writes,0);
+ raw=JSON.stringify({...b,sources:[{...sources[0],sections:["history"]}]});await assert.rejects(run(true),/SECTIONS_UNVERIFIED/);
+ raw=JSON.stringify(b);
+ assert.equal((await run(false)).imported,false);assert.equal(f.writes,0);
+ const result=await run(true);assert.equal(result.imported,true);assert.equal(result.gameClock,session.gameClock);assert.equal(f.writes,1);
+ const ref=await db.get<{event:{gmConfirmed:boolean};importedHistory:boolean}>(["rpg-lab-v1","event_refs","alpha","main","T0001"]);
+ assert.equal(ref.value?.importedHistory,true);assert.equal(ref.value?.event.gmConfirmed,false);
+ const {commitLabCampaignEventInKv}=await import("../src/rpg_lab_v1/http.ts");
+ await assert.rejects(commitLabCampaignEventInKv(db,{projectId:"alpha",sessionId:"main",expectedRevision:1,
+  event:{sourceRef:"T0001",time:session.gameClock,kind:"player_turn",summary:"Replay",knownBy:[],gmConfirmed:true}}),/ALREADY_APPLIED/);
+ await assert.rejects(run(true),/TARGET_NOT_EMPTY/);assert.equal(f.writes,1);
+});
+Deno.test("Staging Docs probe uses CAS and verifies cleanup, never touches live campaigns",async()=>{
+ const {proveLabDocsStorage}=await import("../src/rpg_lab_v1/docs_probe.ts");
+ const f=new Fake();f.add("doc-stage-001","labcore-stage");f.add("doc-alpha-001","alpha");
+ const db=new GoogleDocsLabStorage({"labcore-stage":"doc-stage-001",alpha:"doc-alpha-001"},f);
+ const proof=await proveLabDocsStorage(db);assert.equal(proof.cleanupVerified,true);assert.equal(f.writes,3);
+ assert.equal(f.docs.get("doc-alpha-001")!.rev,1);
+ await db.set(["rpg-lab-v1","projects","labcore-stage"],{real:false});
+ await assert.rejects(proveLabDocsStorage(db),/TARGET_NOT_EMPTY/);
+});
+
+Deno.test("Docs stores valid large world packs without the legacy per-value KV gzip ceiling",async()=>{
+ const {encodeLabPack,decodeLabPack}=await import("../src/rpg_lab_v1/storage_codec.ts");
+ const {f,db}=setup(),locations:import("../src/rpg_lab_v1/engine.ts").LabPack["locations"]={};
+ for(let i=0;i<140;i++){
+  const description=Array.from({length:26},()=>crypto.randomUUID()).join(" ");
+  locations["p"+i]={name:"Place "+i,kind:"room",description,neighbors:{}};
+ }
+ const pack:import("../src/rpg_lab_v1/engine.ts").LabPack={
+  schema:"RPG_LAB_PACK_V1",projectId:"alpha",worldId:"test.space",formulas:{},resources:{},lootTables:{},prices:{},
+  economy:{taxRate:0},locations,npcProfiles:{},progression:{}};
+ await assert.rejects(encodeLabPack(pack,1),/CODEC_LIMIT/);
+ const stored=await encodeLabPack(pack,1,true);assert.ok(stored.pack);
+ await db.set(["rpg-lab-v1","projects","alpha"],stored);
+ const got=await db.get<import("../src/rpg_lab_v1/storage_codec.ts").LabStored>(["rpg-lab-v1","projects","alpha"]);
+ assert.deepEqual(await decodeLabPack(got.value!),pack);assert.equal(f.writes,1);
+});

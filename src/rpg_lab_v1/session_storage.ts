@@ -50,13 +50,13 @@ function concatParts(parts:Uint8Array[],expectedBytes:number){
  let off=0;for(const p of parts){joined.set(p,off);off+=p.byteLength;}
  return joined;
 }
-export async function encodeLabSession(session:LabSession,pack:LabPack,revision:number):Promise<LabSessionStored>{
+export async function encodeLabSession(session:LabSession,pack:LabPack,revision:number,documentStorage=false):Promise<LabSessionStored>{
  validateLabSession(session,pack);
  if(!Number.isSafeInteger(revision)||revision<1)throw Error("LAB_SESSION_CODEC_REVISION");
  const bytes=new TextEncoder().encode(JSON.stringify(session));
  const meta={revision,updatedAt:new Date().toISOString(),
   projectId:session.projectId,sessionId:session.sessionId,gameClock:session.gameClock};
- if(bytes.length<=INLINE_THRESHOLD)return {...meta,session};
+ if(documentStorage||bytes.length<=INLINE_THRESHOLD)return {...meta,session};
  const gz=await streamBounded(
   new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip")),MAX_COMPRESSED);
  if(gz.length<=MAX_GZIP_VALUE)return {...meta,sessionGzip:gz,codec:"gzip-session-v1"};
@@ -123,3 +123,4 @@ export async function decodeLabSession(
   throw Error("LAB_SESSION_CODEC_ID_MISMATCH");
  return session;
 }
+
