@@ -436,7 +436,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
    Object.entries(after).filter(([id,v])=>v!==(before[id]??0))
     .map(([id,v])=>({id,before:before[id]??0,after:v}));
   return {ok:true as const,revision:expectedRevision,projectId,sessionId,packRevision,
-   prepared:true,committed:false,readOnly:true,gmOnly:true,notPlayerVisible:true,
+   huntReceipt:undefined,autonomous:undefined,prepared:true,committed:false,readOnly:true,gmOnly:true,notPlayerVisible:true,
    sourceRef:event.sourceRef,gameClock:session.gameClock,proposedGameClock:next.gameClock,
    rememberedBy:[] as string[],legacySaveTouched:false as const,
    roleplayGuardRequired:checked.guardRequired,roleplayGuardVerified:checked.guardVerified,

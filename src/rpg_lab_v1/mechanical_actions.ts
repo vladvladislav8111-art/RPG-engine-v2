@@ -33,6 +33,21 @@ export function validateLabActionRules(rules:Record<string,LabActionRule>,pack:L
  }
 }
 export function resolveLabMechanicalActions(pack:LabPack,session:LabSession,event:LabTurnWithPlan){
+ if(pack.worldId==="danmachi.somnia"&&pack.projectId==="somnia_orario_current"&&event.engineActions){
+  // SK021: interpolate only the missing charge steps of the imported loadout.
+  const base=pack.actionRules?.["somnia.volley.q1"];
+  if(base&&pack.formulas.cost_volley8==="-ceil((10+(arrow_count-1)*arrow_extra+arrow_count*70)*0.8055)"&&
+     base.secondsPerUse===3.2&&pack.actionRules?.["somnia.volley.q8"]?.secondsPerUse===14.4){
+   const formulas={...pack.formulas},rules={...pack.actionRules};
+   for(let q=2;q<8;q++){
+    const id="somnia.volley.q"+q,key="cost_volley"+q;
+    if(Object.hasOwn(rules,id)||Object.hasOwn(formulas,key))continue;
+    formulas[key]=pack.formulas.cost_volley8.replace("*70)","*"+(10*(q-1))+")");
+    rules[id]={...base,secondsPerUse:(4+2*(q-1))/1.25,resourceFormulas:{...base.resourceFormulas,mp:key}};
+   }
+   pack={...pack,formulas,actionRules:rules};
+  }
+ }
  if(event.engineActions===undefined){
   if(pack.actionRules&&event.effects&&event.kind==="player_turn")
    throw Error("LAB_ENGINE_ACTION_REQUIRED_NO_MANUAL_DELTA");
