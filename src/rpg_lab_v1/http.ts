@@ -418,6 +418,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   auto?.active||mechanical?.receipt.length||continuous?.receipt.length?{event:resolved,reviewedActors}:undefined,workspace.registry);
  const next=checked.next;
  const timeline={ticks:workspace.ticks.length,
+  firstSourceRef:workspace.ticks[0]?.event.sourceRef??null,lastSourceRef:workspace.ticks.at(-1)?.event.sourceRef??null,
   projectTransitions:workspace.ticks.reduce((n,t)=>n+t.receipt.projectIds.length,0),
   reactions:workspace.ticks.reduce((n,t)=>n+t.receipt.reactionIds.length,0),
   reports:workspace.ticks.reduce((n,t)=>n+t.receipt.relays.length,0),
@@ -513,11 +514,11 @@ export async function readLabConfirmedEvent(projectId:string,sessionId:string,so
    readOnly:true,legacySaveTouched:false};
  }
  const kv=await storage(projectId);
- const result=await kv.get<{revision:number;event:LabConfirmedEvent;huntReceipt?:HuntReceipt;importedHistory?:boolean}>([
+ const result=await kv.get<{revision:number;event:LabConfirmedEvent;huntReceipt?:HuntReceipt;importedHistory?:boolean;autonomous?:unknown;mechanical?:unknown;continuous?:unknown;autonomousTimeline?:unknown;internalWorldTick?:boolean}>([
   ROOT,"event_refs",projectId,sessionId,sourceRef]);
  if(!result.value)throw Error("LAB_EVENT_NOT_FOUND");
  return {projectId,sessionId,revision:result.value.revision,
-  event:result.value.event,...(result.value.importedHistory?{importedHistory:true,engineCertified:false}:{}),...(result.value.huntReceipt?{huntReceipt:result.value.huntReceipt}:{}),readOnly:true,legacySaveTouched:false};
+  event:result.value.event,...(result.value.autonomous?{autonomous:result.value.autonomous}:{}),...(result.value.mechanical?{mechanical:result.value.mechanical}:{}),...(result.value.continuous?{continuous:result.value.continuous}:{}),...(result.value.autonomousTimeline?{autonomousTimeline:result.value.autonomousTimeline}:{}),...(result.value.internalWorldTick?{internalWorldTick:true}:{}),...(result.value.importedHistory?{importedHistory:true,engineCertified:false}:{}),...(result.value.huntReceipt?{huntReceipt:result.value.huntReceipt}:{}),readOnly:true,legacySaveTouched:false};
 }
 
 export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLabCampaignEvent,openStorage=storage):Promise<Response>{

@@ -240,10 +240,11 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
  // Explicit channels (mail, dispatch, institutional reporting) can reach
  // distant actors after their own latency. They do not grant world knowledge.
  const configured=rules.reports??[];
- const implicit=profile?Object.keys(session.npcs).sort().flatMap(speakerId=>Object.keys(session.npcs).sort().flatMap(listenerId=>{
+ const implicit=profile?Object.keys(session.npcs).sort().filter(id=>session.npcs[id].memories.some(m=>m.privacy==="public"&&["important","life_defining"].includes(m.salience??"")&&
+   (elapsedLabMs(m.learnedAt,event.time)??-1)>=PROFILE_REPORT_DELAY*60000)).flatMap(speakerId=>Object.keys(session.npcs).sort().flatMap(listenerId=>{
   const id=profileReportId(speakerId,listenerId);
   return configuredProfileReport(pack,speakerId,listenerId,id)?[{id,speakerId,listenerId,terms:[] as string[],delayMinutes:PROFILE_REPORT_DELAY}]:[];
- })).slice(0,128):[];
+ })):[];
  if(allowRelays&&elapsed>0)for(const route of [...configured,...implicit]){
   if(receipt.relays.length>=4||observations.length>=32||interactions.length>=12||relays.length>=12)break;
   const speaker=session.npcs[route.speakerId],listener=session.npcs[route.listenerId];

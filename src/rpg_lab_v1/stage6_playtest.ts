@@ -36,7 +36,7 @@ export function stage6Fixture():{pack:LabPack;session:LabSession}{
   stage:"closed",status:"completed",privacy:"hidden",startedMinute:1,lastReviewMinute:i+2,revision:3,latestEvidenceRef:"history"+i};
  const session:LabSession={schema:"RPG_LAB_SESSION_V1",projectId:STAGE6_PROJECT,sessionId:SESSION,gameClock:"D1 00:00",
   player:{resources:{fuel:100},stats:{},inventory:{},locationId:"field"},discovered:["field"],events:[],worldEvents:[],worldEvidence,worldProjects,
-  npcs:{clerk:{locationId:"port",knownFacts:[],memories:[]},inspector:{locationId:"office",knownFacts:[],memories:[]},stranger:{locationId:"field",knownFacts:[],memories:[]}}};
+  npcs:{clerk:{locationId:"port",knownFacts:[],memories:[]},stranger:{locationId:"field",knownFacts:[],memories:[]}}};
  return {pack,session};
 }
 export function stage6Event(turn:number):LabTurnWithPlan{

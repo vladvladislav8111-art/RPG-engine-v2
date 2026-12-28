@@ -36,6 +36,10 @@ export class WorldTurnWorkspace{
   if(this.db.backend==="google-docs"){
    this.registry=await readWorldRegistry(this.db,this.working);
    const p=this.pack.autonomyRules;
+   // Register the world roster without inventing whereabouts or knowledge.
+   // An unseen faction member can receive an attributed remote report.
+   if(autonomous&&p?.profilePolicy===PROFILE_POLICY_VERSION)
+    for(const id of Object.keys(this.pack.npcProfiles))this.working.npcs[id]??={knownFacts:[],memories:[]};
    if(autonomous&&(Object.keys(this.registry.facts).length>0)){
     const actors=[...new Set([...(p?.reactions??[]).map(r=>r.actorId),
      ...(p?.profilePolicy?Object.keys(this.working.npcs):[])])];

@@ -475,3 +475,15 @@ Deno.test("Stage6 control requires Docs before proof, exposes only verified appe
  manifest={...manifest,generation:4,newProjects:{...manifest.newProjects,"new-world":"doc-replacement-001"}};
  await c.tick();assert.equal((await c.overlay()).runtimeMaintenance,true);
 });
+
+Deno.test("Stage6 roleplay preview bounds forecast without rejecting long time jumps and shows committed world activity",async()=>{
+ const {stage6Fixture}=await import("../src/rpg_lab_v1/stage6_playtest.ts");
+ const {readLabRoleplayScene}=await import("../src/rpg_lab_v1/roleplay_adapter.ts");
+ const {pack,session}=stage6Fixture();
+ session.worldEvents=[{sourceRef:"audit01",time:"D1 00:00",npcId:"clerk",action:"Audit",outcome:"Filed an attributed notice.",privacy:"hidden"}];
+ const view=await readLabRoleplayScene(async()=>({pack,session,packRevision:1,sessionRevision:1}),{
+  projectId:pack.projectId,sessionId:session.sessionId,npcIds:["clerk"],toMinute:15000});
+ assert.ok(view.engineAutonomy?.previewTruncated);
+ assert.equal(view.engineAutonomy?.confirmedRecentWorldActions[0].sourceRef,"audit01");
+ assert.equal(view.resolutionRequired,false);
+});
