@@ -31,7 +31,7 @@ export type SomniaRift={template:"grove"|"goliath";ratio:1|2|3|4;defeated:boolea
 export type SomniaState={
  schema:"SOMNIA_FORWARD_V1";equipment:Record<SomniaSlot,string|null>;
  rifts:Record<string,SomniaRift>;activeRift:string|null;nextEncounter:number;
- parallelRemainderMs:number;hpFactor:number;
+ parallelRemainderMs:number;hpFactor:number;barrier:{max:number;current:number}|null;barrierRemainderMs:number;
 };
 const finite=(x:unknown):x is number=>typeof x==="number"&&Number.isFinite(x);
 const safeId=(x:unknown):x is string=>typeof x==="string"&&/^rift_[A-Za-z0-9_]{1,48}$/.test(x);
@@ -55,7 +55,7 @@ export function initialSomniaState(p:LabPack,s:LabSession):SomniaState{
  const {VIT,level}=s.player.stats;
  if(!finite(VIT)||!finite(level)||VIT<=0||level<1)throw Error("SOMNIA_STATS_REQUIRED");
  const result:SomniaState={schema:"SOMNIA_FORWARD_V1",equipment:{...initialEquipment},rifts:{},activeRift:null,
-  nextEncounter:0,parallelRemainderMs:42965.037,hpFactor:p.resources.hp.max/(10*VIT+5*(level-1))};
+  nextEncounter:0,parallelRemainderMs:42965.037,barrier:null,barrierRemainderMs:16381.769,hpFactor:p.resources.hp.max/(10*VIT+5*(level-1))};
  checkSomniaEquipment(result.equipment,s.player.inventory);
  return result;
 }
@@ -66,6 +66,10 @@ export function validateSomniaState(p:LabPack,s:LabSession){
   !Number.isSafeInteger(state.nextEncounter)||state.nextEncounter<0||state.nextEncounter>1e9||
   !finite(state.parallelRemainderMs)||state.parallelRemainderMs<0||state.parallelRemainderMs>=60000||
   !finite(state.hpFactor)||state.hpFactor<1||state.hpFactor>10||
+  !finite(state.barrierRemainderMs)||state.barrierRemainderMs<0||state.barrierRemainderMs>=30000||
+  (state.barrier!==null&&(!state.barrier||!finite(state.barrier.max)||state.barrier.max<=0||
+   !finite(state.barrier.current)||state.barrier.current<=0||state.barrier.current>state.barrier.max))||
+  !["STR","DEX","VIT","INT","WIS","LUK","level"].every(k=>finite(s.player.stats[k])&&s.player.stats[k]>=0)||
   (state.activeRift!==null&&(!safeId(state.activeRift)||!Object.hasOwn(state.rifts,state.activeRift))))throw Error("SOMNIA_STATE_INVALID");
  checkSomniaEquipment(state.equipment,s.player.inventory);
  for(const [id,r] of Object.entries(state.rifts))if(!safeId(id)||!["grove","goliath"].includes(r.template)||![1,2,3,4].includes(r.ratio)||

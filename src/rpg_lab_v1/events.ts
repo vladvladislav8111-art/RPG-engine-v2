@@ -765,8 +765,8 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
   const result=resolveSomniaPlan(pack,session,event);
   // Preserve changes to non-mechanical player fields from this semantic event.
   next.player={...next.player,resources:result.player.resources,stats:result.player.stats,inventory:result.player.inventory,somnia:result.player.somnia};
- }else if(event.kind==="player_turn"&&Object.keys(session.player.somnia?.rifts??{}).length)
-  throw Error("SOMNIA_OPEN_RIFT_PLAN_REQUIRED");
+ }else if(event.kind==="player_turn"&&(Object.keys(session.player.somnia?.rifts??{}).length||session.player.somnia?.barrier))
+  throw Error("SOMNIA_ACTIVE_PROCESS_PLAN_REQUIRED");
  if(event.effects!==undefined){
   const defs=effectiveSomniaPack(pack,session).resources;
   if(!record(event.effects))throw Error("LAB_EVENT_EFFECT_INVALID");

@@ -1,3 +1,4 @@
+import {buildDanmachiCanonCast} from "./danmachi_cast.ts";
 /** Distinct actor objectives, sources and proportionate administrative reactions.
  * Scope: the Somnia pack only; never grant omniscience or forced outcomes. */
 import type {LabPack,LabNpc} from "./engine.ts";
@@ -29,9 +30,19 @@ const roles:Record<string,Role>={
  "NPC-GANESHA":{faction:"Семья Ганеши",goal:"Поддерживать общественный порядок и беречь жителей Орарио.",terms:threat,action:"Оценить последствия для общественного порядка",outcome:"Ганеша выделяет вопросы безопасности жителей, не объявляя непроверенные слухи чрезвычайной ситуацией.",stance:"defer"},
  "NPC-SHAKTI":{faction:"Семья Ганеши",goal:"Защищать население, обеспечивать порядок и безопасность подчинённых.",terms:threat,action:"Определить требования безопасности",outcome:"Шакти отделяет реальный риск от сообщений и составляет вопросы для проверки; не начинает неподтверждённое преследование.",stance:"defer"}
 };
+let canonCast:Record<string,LabNpc>|undefined;
+export function somniaHasDedicatedRole(pack:LabPack,id:string){return isSomnia(pack)&&Object.hasOwn(roles,id);}
 export function somniaIdentity(pack:LabPack,id:string):LabNpc{
- const base=pack.npcProfiles[id],r=roles[id];if(!isSomnia(pack)||!r||!base)return base;
- return {...base,goals:[r.goal],faction:r.faction};
+ const base=pack.npcProfiles[id],r=roles[id];if(!isSomnia(pack)||!base)return base;
+ // Reuse existing canon-informed GM guidance, never early-era events,
+ // secret facts, arc state, faction membership or another campaign's memory.
+ canonCast??=buildDanmachiCanonCast();
+ const aliases:Record<string,string>={"NPC-AIZ":"npc.ais","NPC-NAAZA":"npc.nahza","NPC-IKELOS":"npc.ikeros","NPC-RAY":"npc.rei"};
+ const matched=canonCast[aliases[id]??id.toLowerCase().replace(/^npc-/,"npc.")];
+ const enriched=matched?{...base,
+  voice:base.voice??matched.voice,habitualLogic:base.habitualLogic??matched.habitualLogic,
+  deepCore:base.deepCore??matched.deepCore,responsePatterns:base.responsePatterns??matched.responsePatterns}:base;
+ return r?{...enriched,goals:[r.goal],faction:r.faction}:enriched;
 }
 export function somniaAssessment(pack:LabPack,session:LabSession,id:string,facts:LabWorldEvidence[],memories:LabMemory[],to:number){
  const r=roles[id],state=session.npcs[id];if(!isSomnia(pack)||!r||!state)return null;

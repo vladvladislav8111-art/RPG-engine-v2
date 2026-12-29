@@ -1,3 +1,4 @@
+import {isSomnia} from "./somnia_state.ts";
 import {somniaIdentity} from "./somnia_npc_policy.ts";
 /** RPG Lab Living World V1.
  * Pure, source-bounded roleplay continuity and project review. Never writes state.
@@ -158,10 +159,16 @@ export function buildLabSceneBrief(pack:LabPack,session:LabSession,req:LabSceneB
     const priority=(s:string)=>s==="transformative"?3:s==="notable"?2:1;
     return priority(b.significance)-priority(a.significance);
    }).slice(0,16)
-   .map(f=>({factId:f.factId,statement:f.statement,scope:f.scope,
-    sourceRef:f.sourceRef,kind:f.kind,level:f.level,
-    significance:f.significance,observedPersonally:f.observedBy.includes(npcId),
-    method:f.method??null,noExtrapolation:true}));
+   .map(f=>{
+    const own=(state?.memories??[]).find(m=>m.sourceRef===f.sourceRef||m.relayedSourceRef===f.sourceRef||m.originSourceRef===f.sourceRef);
+    const personal=f.observedBy.includes(npcId)&&!!own&&["seen","heard","experienced"].includes(own.channel??"");
+    const scoped=isSomnia(pack);
+    return {factId:f.factId,statement:scoped?(own?.perceivedFact??own?.summary??""):f.statement,
+     scope:scoped&&!personal?"Attributed report; no access to the full objective ledger.":f.scope,
+     sourceRef:f.sourceRef,kind:scoped&&!personal?"reported":f.kind,level:scoped&&!personal?"unverified":f.level,
+     significance:f.significance,observedPersonally:scoped?personal:f.observedBy.includes(npcId),
+     method:scoped&&!personal?null:f.method??null,noExtrapolation:true};
+   });
   const work=Object.entries(session.worldProjects??{})
    .filter(([,p])=>p.ownerNpcId===npcId)
    .map(([projectId,p])=>({projectId,title:p.title,status:p.status,stage:p.stage,

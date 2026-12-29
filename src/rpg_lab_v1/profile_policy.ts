@@ -1,5 +1,4 @@
-import {somniaIdentity,somniaAssessment} from "./somnia_npc_policy.ts";
-import {isSomnia} from "./somnia_state.ts";
+import {somniaIdentity,somniaAssessment,somniaHasDedicatedRole} from "./somnia_npc_policy.ts";
 /** Versioned, generic NPC policy. Only source-grounded administrative work
  * is authorized by default; no new powers, successful attacks, knowledge,
  * romance or invented physical outcomes. World packs may add bespoke rules.
@@ -35,7 +34,7 @@ export function profileStance(profile:LabNpc,reported:boolean):LabNpcDecisionSta
 export function profileAssessment(pack:LabPack,session:LabSession,npcId:string,facts:LabWorldEvidence[],memories:LabMemory[],to:number){
  const profile=somniaIdentity(pack,npcId),state=session.npcs[npcId];
  const custom=somniaAssessment(pack,session,npcId,facts,memories,to);if(custom)return custom;
- if(isSomnia(pack)&&profile!==pack.npcProfiles[npcId])return null;
+ if(somniaHasDedicatedRole(pack,npcId))return null;
  if(!profile?.goals.length||!state)return null;
  const last=state.decisions?.["policy.assess"]?.madeAtMinute??-1;
  const obsolete=new Set(facts.flatMap(f=>f.supersedesFactId?[f.supersedesFactId]:[]));

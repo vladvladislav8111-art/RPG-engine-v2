@@ -7,11 +7,12 @@ import {isSomnia,initialSomniaState,gearTotals,checkSomniaEquipment,somniaLimits
 export type SomniaOperation=
  {kind:"openRift";id:string;template:"grove"|"goliath";ratio:1|2|3|4}|
  {kind:"enterRift"|"exitRift"|"closeRift"|"collect";id:string}|
- {kind:"volley";charge:number;streams:1|2|3;target:"practice"|"goliath";clearLineConfirmed?:true}|
+ {kind:"volley";charge:number;streams:1|2|3;target:"practice"|"goliath";clearLineConfirmed?:true;distanceMeters?:number}|
  {kind:"craft";recipe:"training_set_25"|"training_set_8";count:number}|
  {kind:"equip";equipment:Record<SomniaSlot,string|null>}|
  {kind:"meditate"|"wait"|"rest";seconds:number}|
- {kind:"hands";hands:1|2|3;cycles:number;complex:boolean}|{kind:"clean";minutes:number}|{kind:"heal";count:number};
+ {kind:"hands";hands:1|2|3;cycles:number;complex:boolean}|{kind:"clean";minutes:number}|{kind:"heal";count:number}|
+ {kind:"barrier";mode:"activate"|"deactivate";formationSeconds?:number}|{kind:"barrierImpact";damage:number;directMagic:boolean;reflect:boolean;confirmedHit:true};
 export type SomniaPlanEvent={kind:string;time:string;somniaPlan?:SomniaOperation[];effects?:unknown;engineActions?:unknown;linos?:unknown;playerSystem?:unknown;playerLocationId?:string};
 type Receipt={kind:string;externalSeconds:number;internalSeconds:number;mpSpent:number;detail:Record<string,unknown>};
 const num=(n:unknown,lo:number,hi:number)=>typeof n==="number"&&Number.isFinite(n)&&n>=lo&&n<=hi;
@@ -68,7 +69,18 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
  const advance=(physicalSeconds:number,externalSeconds=physicalSeconds/ratio(),meditate=false)=>{
   require(num(physicalSeconds,0,7*86400*4)&&num(externalSeconds,0,7*86400),"DURATION");
   used+=externalSeconds*1000;require(used<=(elapsed!)+1.000001,"TIME_INSUFFICIENT");
-  const upkeep=Object.values(st.rifts).reduce((n,r)=>n+(r.ratio-1)*.5/60,0)*externalSeconds;
+  let upkeep=Object.values(st.rifts).reduce((n,r)=>n+(r.ratio-1)*.5/60,0)*externalSeconds;
+  if(st.barrier){
+   upkeep+=(has("ITEM145")?11.25:15)*physicalSeconds;
+   const recovered=Math.min(st.barrier.max-st.barrier.current,st.barrier.max*.10*physicalSeconds);
+   upkeep+=20*recovered/st.barrier.max;
+   st.barrier.current+=recovered;
+   st.barrierRemainderMs+=externalSeconds*1000;
+   const n=Math.floor(st.barrierRemainderMs/30000);st.barrierRemainderMs-=n*30000;
+   somniaSkillGain(p,"SK047",n*6.5);
+   const l=p.stats.SK047_level;
+   st.barrier.max=(2*p.stats.INT+p.stats.VIT)*(1+.05*(l-1)+.001*(l-1)**2);
+  }
   const base=somniaRegenPerSecond(pack,copy);
   const regen=(base+(meditate?(base-6.25/60)*.05*p.resources.SK011_level*(has("ITEM141")?1.5:1):0))*physicalSeconds;
   require(p.resources.mp+regen+1e-8>=upkeep,"RIFT_UPKEEP_REQUIRES_RESOLUTION");
@@ -120,7 +132,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     pay(per*op.streams);advance(physical);
     let impact=0;
     if(op.target==="goliath"){
-     require(op.clearLineConfirmed===true&&st.activeRift!==null,"COMBAT_REQUIRES_CONFIRMED_LINE");
+     require(op.clearLineConfirmed===true&&num(op.distanceMeters,0,[16,25,35,45,60][tier])&&st.activeRift!==null,"COMBAT_REQUIRES_CONFIRMED_LINE");
      const r=getRift(st.activeRift!);require(r.template==="goliath"&&!r.defeated,"COMBAT_TARGET_UNAVAILABLE");
      const k=1+.05*(l-1)+.001*(l-1)**2;
      const raw=3*p.stats.INT*k*op.charge**.75*(has("ITEM137")?1.3:has("ITEM201")?2:1)*1.2;
@@ -143,7 +155,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
    }
    case "collect":{
     const r=getRift(op.id);require(st.activeRift===op.id&&r.template==="goliath"&&r.defeated&&!r.collected,"LOOT_NOT_AVAILABLE");
-    physical=5;advance(physical);const loot=somniaGoliathLoot(session.sessionId,r.encounter);
+    physical=5;advance(physical);require(p.stats.LUK===10,"LOOT_LUCK_CALIBRATION_REQUIRED");const loot=somniaGoliathLoot(session.sessionId,r.encounter);
     for(const [id,n] of Object.entries(loot.drops))add(id,n);r.collected=true;detail=loot;break;
    }
    case "craft":{
@@ -156,7 +168,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     add("somnia.craft."+op.recipe,op.count);detail={recipe:op.recipe,sets:op.count,items:n*op.count,wood:wood*op.count};break;
    }
    case "equip":{
-    require(!st.activeRift,"EQUIP_OUTSIDE_RIFT_REQUIRED");
+    require(!st.activeRift&&!st.barrier,"EQUIP_OUTSIDE_RIFT_AND_BARRIER_OFF_REQUIRED");
     checkSomniaEquipment(op.equipment,p.inventory);
     const previous=gearTotals(st.equipment),next=gearTotals(op.equipment);
     // E987: regenerate before each five-second slot transition. Treat a two-hand pair atomically.
@@ -178,6 +190,33 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     require(Object.keys(previous).every(k=>Number.isFinite(next[k])),"EQUIP_STATS");
     const maxima=cap();
     detail={changedSlots:changed,hpMax:maxima.hp,mpMax:maxima.mp};break;
+   }
+   case "barrier":{
+    require(["activate","deactivate"].includes(op.mode),"BARRIER_MODE");
+    if(op.mode==="activate"){
+     require(!st.barrier&&has("ITEM138")&&whole(p.stats.SK047_level,1,100)&&num(op.formationSeconds,.001,60),"BARRIER_ACTIVATION");
+     pay(13);physical=op.formationSeconds!;advance(physical);gain("SK047",6.5);
+     const l=p.stats.SK047_level,k=1+.05*(l-1)+.001*(l-1)**2;
+     const max=(2*p.stats.INT+p.stats.VIT)*k;
+     // Source fixes the casting price; GM confirms the unspecified formation duration.
+     st.barrier={max,current:max};detail={max,current:max};
+    }else{
+     require(st.barrier!==null,"BARRIER_NOT_ACTIVE");st.barrier=null;detail={deactivated:true};
+    }
+    break;
+   }
+   case "barrierImpact":{
+    require(st.barrier&&op.confirmedHit===true&&num(op.damage,0.000001,1e9)&&typeof op.directMagic==="boolean"&&typeof op.reflect==="boolean","BARRIER_IMPACT");
+    const l=p.stats.SK047_level,levels=[1,25,50,75,100],values=[2,1.75,1.5,1.4,1.25];
+    const i=l>=100?4:l>=75?3:l>=50?2:l>=25?1:0;
+    const mult=i===4?values[4]:values[i]+(values[i+1]-values[i])*(l-levels[i])/(levels[i+1]-levels[i]);
+    const reflect=op.reflect&&op.directMagic&&st.barrier!.current>=op.damage*mult;
+    const cost=reflect?op.damage*mult:op.damage;
+    require(st.barrier!.current>=cost,"BARRIER_DAMAGE_SPILLOVER_REQUIRES_ADJUDICATION");
+    st.barrier!.current-=cost;
+    detail={absorbed:op.damage,reflected:reflect?op.damage:0,remaining:st.barrier!.current};
+    if(st.barrier!.current===0)st.barrier=null;
+    break;
    }
    case "hands":case "clean":{
     const h=op.kind==="clean"?2:op.hands,cycles=op.kind==="clean"?op.minutes*6:op.cycles;
