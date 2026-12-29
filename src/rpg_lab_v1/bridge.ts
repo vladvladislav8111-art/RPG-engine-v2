@@ -1,3 +1,4 @@
+import {biomeView,resolvedBiomes} from "./biome_catalog.ts";
 import {effectiveSomniaPack} from "./somnia_state.ts";
 import type {WorldRegistry} from "./world_registry_archive.ts";
 /** Resolve a saved RPG Lab project before the existing read-only World V3 dispatcher.
@@ -138,6 +139,19 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
       t.event as import("./turn_guard.ts").LabTurnWithPlan);
     turnPreview=JSON.parse(JSON.stringify(preview));
    }
+   let biomeQuery:unknown;
+   if(spec.biomeQuery!==undefined){
+    const q=spec.biomeQuery;
+    if(!record(q)||Object.keys(q).some(k=>!["offset","limit"].includes(k)))throw Error("BIOME_QUERY_INVALID");
+    const offset=q.offset??0,limit=q.limit??20;
+    if(typeof offset!=="number"||!Number.isSafeInteger(offset)||offset<0||typeof limit!=="number"||!Number.isSafeInteger(limit)||limit<1||limit>50)throw Error("BIOME_QUERY_PAGE");
+    const catalog=resolvedBiomes(loaded.pack.worldId,loaded.pack.biomeCatalog,loaded.pack.biomeVariants);
+    const rows=Object.entries(catalog).sort(([a],[b])=>a.localeCompare(b));
+    const st=loaded.session.player.somnia;
+    const active=st?.activeRift?st.rifts[st.activeRift]?.biome:undefined;
+    const completed=st?.completedBiomes??(loaded.pack.worldId==="danmachi.somnia"?["a001","a002","a003"]:[]);
+    biomeQuery={total:rows.length,offset,limit,catalog:rows.slice(offset,offset+limit).map(([id,p])=>({id,name:p.name,level:p.level,minSkill:p.minSkill,requires:p.requires??[],prerequisitesMet:(p.requires??[]).every(k=>completed.includes(k))})),active:active?biomeView(active):null,completed,readOnly:true};
+   }
    const memoryReq=spec as LabMemoryViewRequest;
    let view=reviewLabSessionMemory(loaded.pack,loaded.session,memoryReq);
    if(loaded.readArchivedMemories){
@@ -207,6 +221,7 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
    jobs.push({...job,payload:{rpgLabSessionResolvedV1:{
     ...view,packRevision:loaded.packRevision,sessionRevision:loaded.sessionRevision,
     ...(turnPreview?{turnPreview}:{}),
+    ...(biomeQuery?{biomeQuery}:{}),
     ...(audit?{playerAudit:audit}:{}),
     ...(compact?{compactPlayerAudit:compact}:{}),
     ...(huntPreview?{huntPreview:{...huntPreview,readOnly:true,committed:false}}:{}),
