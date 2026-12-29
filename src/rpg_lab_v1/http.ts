@@ -827,7 +827,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
     savedSession=await decodeLabSessionFromKv(kv,projectId,data.sessionId as string,sessionData.value,activePack);
     sessionRevision=sessionData.value.revision;
    }
-   return reply({...evaluateLabPack(activePack,jobs,raw=>savedSession?withSessionDefaults(raw,savedSession):raw),packRevision:result.value.revision,sessionRevision});
+   return reply({...evaluateLabPack(savedSession?effectiveSomniaPack(activePack,savedSession):activePack,jobs,raw=>savedSession?withSessionDefaults(raw,savedSession):raw),packRevision:result.value.revision,sessionRevision});
   }
   if(action===null&&req.method==="PUT"||action==="import"&&req.method==="POST"){
    const data=await limited(req);

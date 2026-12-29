@@ -10,7 +10,7 @@ export type SomniaOperation=
  {kind:"volley";charge:number;streams:1|2|3;target:"practice"|"goliath";clearLineConfirmed?:true;distanceMeters?:number}|
  {kind:"craft";recipe:"training_set_25"|"training_set_8";count:number}|
  {kind:"equip";equipment:Record<SomniaSlot,string|null>}|
- {kind:"meditate"|"wait"|"rest";seconds:number}|
+ {kind:"meditate"|"wait";seconds:number}|{kind:"rest";seconds:number;safeConfirmed:true}|
  {kind:"hands";hands:1|2|3;cycles:number;complex:boolean}|{kind:"clean";minutes:number}|{kind:"heal";count:number}|
  {kind:"barrier";mode:"activate"|"deactivate";formationSeconds?:number}|{kind:"barrierImpact";damage:number;directMagic:boolean;reflect:boolean;confirmedHit:true};
 export type SomniaPlanEvent={kind:string;time:string;somniaPlan?:SomniaOperation[];effects?:unknown;engineActions?:unknown;linos?:unknown;playerSystem?:unknown;playerLocationId?:string};
@@ -68,7 +68,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
  /** Upkeep is charged per external second, regen per physical second. */
  const advance=(physicalSeconds:number,externalSeconds=physicalSeconds/ratio(),meditate=false)=>{
   require(num(physicalSeconds,0,7*86400*4)&&num(externalSeconds,0,7*86400),"DURATION");
-  used+=externalSeconds*1000;require(used<=(elapsed!)+1.000001,"TIME_INSUFFICIENT");
+  used+=externalSeconds*1000;require(used<=(elapsed!)+.500001,"TIME_INSUFFICIENT");
   let upkeep=Object.values(st.rifts).reduce((n,r)=>n+(r.ratio-1)*.5/60,0)*externalSeconds;
   if(st.barrier){
    upkeep+=(has("ITEM145")?11.25:15)*physicalSeconds;
@@ -164,8 +164,13 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     require((p.inventory["RES-017"]??0)>=wood*op.count,"CRAFT_MATERIAL_INSUFFICIENT");
     // E981/E982 approved aggregate recipes; a set is one ledger unit, not an ITEM-id collision.
     add("RES-017",-wood*op.count);physical=n*5*op.count;
-    for(let i=0;i<n*op.count;i++){pay(2);advance(5);gain("SK039",6.5);}
-    add("somnia.craft."+op.recipe,op.count);detail={recipe:op.recipe,sets:op.count,items:n*op.count,wood:wood*op.count};break;
+    let qualityMin=Infinity,qualityMax=0;
+    for(let i=0;i<n*op.count;i++){
+     const quality=100+p.stats.SK039_level;
+     qualityMin=Math.min(qualityMin,quality);qualityMax=Math.max(qualityMax,quality);
+     pay(2);advance(5);gain("SK039",6.5);
+    }
+    add("somnia.craft."+op.recipe,op.count);detail={recipe:op.recipe,sets:op.count,items:n*op.count,wood:wood*op.count,qualityMin,qualityMax};break;
    }
    case "equip":{
     require(!st.activeRift&&!st.barrier,"EQUIP_OUTSIDE_RIFT_AND_BARRIER_OFF_REQUIRED");
@@ -241,7 +246,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
      require(op.seconds%60===0,"MEDITATION_FULL_MINUTES");
      for(let i=0;i<op.seconds/60;i++){advance(60,60/ratio(),true);gain("SK011",6.5);}
     }else if(op.kind==="rest"){
-     require(op.seconds%60===0&&st.activeRift===null,"REST_SAFE_MINUTES");
+     require(op.seconds%60===0&&st.activeRift===null&&op.safeConfirmed===true,"REST_SAFE_MINUTES");
      for(let i=0;i<op.seconds/60;i++){advance(60);p.resources.hp=Math.min(cap().hp,p.resources.hp+p.stats.VIT/10);}
     }else advance(physical);
     detail={physicalSeconds:physical};break;
@@ -250,7 +255,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
   }
   receipt.push({kind:op.kind,externalSeconds:(used-start)/1000,internalSeconds:physical,mpSpent:spent-beforeSpent,detail});
  }
- require(used<=(elapsed!)+1.000001,"TIME_INSUFFICIENT");
+ require(used<=(elapsed!)+.500001,"TIME_INSUFFICIENT");
  const remainder=Math.max(0,(elapsed!-used)/1000);
  if(remainder>0)advance(remainder*ratio(),remainder);
  if(Object.keys(st.rifts).length)require(event.playerLocationId===undefined||event.playerLocationId===session.player.locationId,"RIFT_LOCATION_CONFLICT");

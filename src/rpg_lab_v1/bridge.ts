@@ -1,3 +1,4 @@
+import {effectiveSomniaPack} from "./somnia_state.ts";
 import type {WorldRegistry} from "./world_registry_archive.ts";
 /** Resolve a saved RPG Lab project before the existing read-only World V3 dispatcher.
  * The loader is injected so pure tests cannot touch Deno KV or Shura data.
@@ -104,7 +105,7 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
     id:"lab.tick",kind:"world_tick",
     args:{fromMinute:from,toMinute:spec.toMinute,npcIds:ids},
    }];
-   const resolved=evaluateLabPack(loaded.pack,sourceJobs,raw=>withSessionDefaults(raw,loaded.session));
+   const resolved=evaluateLabPack(effectiveSomniaPack(loaded.pack,loaded.session),sourceJobs,raw=>withSessionDefaults(raw,loaded.session));
    if(!resolved.results[0].ok)
     throw Error("LAB_TICK_EVALUATION_FAILED:"+resolved.results[0].error);
    jobs.push({...job,payload:{rpgLabEvaluatedV1:{
@@ -258,4 +259,3 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
  if(JSON.stringify(hydrated).length>64000)throw Error("LAB_BRIDGE_PACK_TOO_LARGE_USE_HTTP");
  return hydrated;
 }
-

@@ -41,6 +41,7 @@ Deno.test("Somnia E970 reproduction, separate loot, gate and three-stream overla
  validateSomniaState(pack,{...s,player:a.player});
  assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:08:15.382",[...battle.slice(0,4),{kind:"collect",id:"rift_test"}])),/LOOT_NOT_AVAILABLE/);
  assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:06:16.382",battle)),/TIME_INSUFFICIENT/);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("short","D12 14:06:29.781",[{kind:"volley",charge:8,streams:1,target:"practice"}])),/TIME_INSUFFICIENT/);
  assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:08:15.382",[...battle.slice(0,2),{kind:"volley",charge:1,streams:1,target:"goliath",clearLineConfirmed:true,distanceMeters:30}])),/COMBAT_REQUIRES_ADJUDICATION/);
 });
 Deno.test("Somnia rift core cap and distinct external/internal time, no farming while idle",()=>{
@@ -56,7 +57,7 @@ Deno.test("Somnia rift core cap and distinct external/internal time, no farming 
 Deno.test("Somnia craft consumes confirmed materials and equipment recalculates without free HP",()=>{
  const s=setup(),a=resolveSomniaPlan(pack,s,event("craft","D12 14:09:15.382",[{kind:"craft",recipe:"training_set_25",count:1}]));
  assert.equal(a.player.inventory["RES-017"],219);assert.equal(a.player.inventory["somnia.craft.training_set_25"],1);
- assert.equal(a.player.stats.SK039_xp,1818);assert.equal(a.receipt[0].internalSeconds,125);
+ assert.equal(a.player.stats.SK039_xp,1818);assert.equal(a.receipt[0].internalSeconds,125);assert.equal(a.receipt[0].detail.qualityMin,128);assert.equal(a.receipt[0].detail.qualityMax,128);
  assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 15:06:15.382",[{kind:"craft",recipe:"training_set_25",count:6}])),/CRAFT_MATERIAL_INSUFFICIENT/);
  const eq={...initialEquipment,head:"ITEM209",body:null};
  const b=resolveSomniaPlan(pack,s,event("equip","D12 14:08:15.382",[{kind:"equip",equipment:eq}]));
