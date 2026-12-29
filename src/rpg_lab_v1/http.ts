@@ -407,7 +407,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
    resolveLabMechanicalActions(pack,workspace.working,event):undefined;
  if(event.engineActions&&!mechanical)throw Error("LAB_ENGINE_ACTION_BACKEND_REQUIRED");
  const continuous=kv.backend==="google-docs"&&!isMigration&&!isRollback?
-   resolveLabContinuousProcesses(pack,workspace.working,mechanical?.event??event,!!mechanical?.receipt.length):undefined;
+   resolveLabContinuousProcesses(pack,workspace.working,mechanical?.event??event,!!mechanical?.receipt.length,mechanical?.interleaved):undefined;
  const autoInput=continuous?.event??mechanical?.event??event;
  if(autonomous){await workspace.catchUp(event);await workspace.compact(event);}
  const auto=autonomous?await workspace.plan(autoInput):undefined;
