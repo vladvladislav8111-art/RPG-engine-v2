@@ -1,3 +1,5 @@
+import {resolveSomniaPlan} from "./somnia_turn.ts";
+import {effectiveSomniaPack,originalLoadout} from "./somnia_state.ts";
 import {WorldTurnWorkspace} from "./world_timeline.ts";
 import {appendWorldRegistryArchive,readWorldRegistry,recallWorldRegistry,type WorldRegistry} from "./world_registry_archive.ts";
 import {PROFILE_POLICY_VERSION} from "./profile_policy.ts";
@@ -297,7 +299,7 @@ export async function commitLabCampaignEvent(args:{
  event:LabTurnWithPlan;expectedPackRevision?:number;
 }):Promise<{ok:true;revision:number;projectId:string;sessionId:string;
  sourceRef:string;gameClock:string;rememberedBy:string[];legacySaveTouched:false;
- roleplayGuardRequired:boolean;roleplayGuardVerified:boolean;huntReceipt?:HuntReceipt;
+ roleplayGuardRequired:boolean;roleplayGuardVerified:boolean;huntReceipt?:HuntReceipt;somnia?:{receipt:ReturnType<typeof resolveSomniaPlan>["receipt"];state:LabSession["player"]["somnia"]};
  autonomous?:ReturnType<typeof planAutonomousTurn>["receipt"];mechanical?:ReturnType<typeof resolveLabMechanicalActions>["receipt"];continuous?:ReturnType<typeof resolveLabContinuousProcesses>["receipt"];autonomousTimeline?:{ticks:number;projectTransitions:number;reactions:number;reports:number;scheduled:number}}>{
  rejectReservedProject(args.projectId);
  const loaded=await loadLabProjectFromKv(args.projectId);
@@ -403,11 +405,16 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   if(receipt.revision!==expectedRevision)throw Error("CHROMA_BACKUP_REVISION_CONFLICT");
  }
  // Use the original player state / full interval for resource computations.
- const mechanical=kv.backend==="google-docs"&&!isMigration&&!isRollback?
-   resolveLabMechanicalActions(pack,workspace.working,event):undefined;
+ if(event.somniaPlan!==undefined&&(kv.backend!=="google-docs"||isMigration||isRollback))
+  throw Error("SOMNIA_PLAN_BACKEND_REQUIRED");
+ if(event.engineActions&&!originalLoadout(session))throw Error("SOMNIA_CUSTOM_LOADOUT_PLAN_REQUIRED");
+ const somnia=event.somniaPlan!==undefined?resolveSomniaPlan(pack,workspace.working,event):undefined;
+ const mechanicalPack=effectiveSomniaPack(pack,workspace.working);
+ const mechanical=kv.backend==="google-docs"&&!isMigration&&!isRollback&&!somnia?
+   resolveLabMechanicalActions(mechanicalPack,workspace.working,event):undefined;
  if(event.engineActions&&!mechanical)throw Error("LAB_ENGINE_ACTION_BACKEND_REQUIRED");
- const continuous=kv.backend==="google-docs"&&!isMigration&&!isRollback?
-   resolveLabContinuousProcesses(pack,workspace.working,mechanical?.event??event,!!mechanical?.receipt.length,mechanical?.interleaved):undefined;
+ const continuous=kv.backend==="google-docs"&&!isMigration&&!isRollback&&!somnia?
+   resolveLabContinuousProcesses(mechanicalPack,workspace.working,mechanical?.event??event,!!mechanical?.receipt.length,mechanical?.interleaved):undefined;
  const autoInput=continuous?.event??mechanical?.event??event;
  if(autonomous){await workspace.catchUp(event);await workspace.compact(event);}
  const auto=autonomous?await workspace.plan(autoInput):undefined;
@@ -442,6 +449,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
    roleplayGuardRequired:checked.guardRequired,roleplayGuardVerified:checked.guardVerified,
    resourceChanges:changes(session.player.resources,next.player.resources),
    inventoryChanges:changes(session.player.inventory,next.player.inventory),
+   ...(somnia?{somnia:{receipt:somnia.receipt,statsChanges:changes(session.player.stats,next.player.stats),state:next.player.somnia}}:{}),
    mechanical:mechanical?.receipt??[],continuous:continuous?.receipt??[],
    autonomousTimeline:timeline,worldProjectTransitions:auto?.receipt.projectIds.length??0};
  }
@@ -452,7 +460,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   .check({key:archivedLabKey(projectId,sessionId),versionstamp:retired.versionstamp})
   .check({key:refKey,versionstamp:ref.versionstamp})
   .set(key,head)
-  .set(refKey,{revision:expectedRevision+1,event:resolved,...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical: mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{}),...(huntReceipt?{huntReceipt}:{}),...(timeline.ticks?{autonomousTimeline:timeline}:{})});
+  .set(refKey,{revision:expectedRevision+1,event:resolved,...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical: mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{}),...(huntReceipt?{huntReceipt}:{}),...(somnia?{somnia:somnia.receipt}:{}),...(timeline.ticks?{autonomousTimeline:timeline}:{})});
  if(backupEntry)tx=tx.check({key:backupEntry.key,versionstamp:backupEntry.versionstamp})
   .set(backupEntry.key,receipt);
  if(restorePoint&&restoreEntry)tx=tx.check({key:restoreKey,versionstamp:restoreEntry.versionstamp}).set(restoreKey,restorePoint);
@@ -468,7 +476,7 @@ export async function commitLabCampaignEventInKv(kv:LabStorage,args:{
   sourceRef:event.sourceRef,gameClock:next.gameClock,
   rememberedBy:event.observations?.map(x=>x.npcId)??[],legacySaveTouched:false as const,
   roleplayGuardRequired:checked.guardRequired,roleplayGuardVerified:checked.guardVerified,
-  ...(huntReceipt?{huntReceipt}:{}),...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical:mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{}),...(timeline.ticks?{autonomousTimeline:timeline}:{})};
+  ...(huntReceipt?{huntReceipt}:{}),...(somnia?{somnia:{receipt:somnia.receipt,state:next.player.somnia}}:{}),...(auto?.active?{autonomous: auto.receipt}:{}),...(mechanical?.receipt.length?{mechanical:mechanical.receipt}:{}),...(continuous?.receipt.length?{continuous:continuous.receipt}:{}),...(timeline.ticks?{autonomousTimeline:timeline}:{})};
 }
 
 /** Explicit atomic NPC promotion, with no gameplay event or save migration. */
@@ -819,7 +827,7 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
     savedSession=await decodeLabSessionFromKv(kv,projectId,data.sessionId as string,sessionData.value,activePack);
     sessionRevision=sessionData.value.revision;
    }
-   return reply({...evaluateLabPack(activePack,jobs,raw=>savedSession?withSessionDefaults(raw,savedSession):raw),packRevision:result.value.revision,sessionRevision});
+   return reply({...evaluateLabPack(savedSession?effectiveSomniaPack(activePack,savedSession):activePack,jobs,raw=>savedSession?withSessionDefaults(raw,savedSession):raw),packRevision:result.value.revision,sessionRevision});
   }
   if(action===null&&req.method==="PUT"||action==="import"&&req.method==="POST"){
    const data=await limited(req);
@@ -851,4 +859,3 @@ export async function handleRpgLabHttp(req:Request,url:URL,commitEvent=commitLab
   return reply({ok:false,error:msg},status);
  }
 }
-
