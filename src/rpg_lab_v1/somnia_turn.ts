@@ -6,9 +6,10 @@ import type {LabSession} from "./session.ts";
 import {elapsedLabMs} from "./game_clock.ts";
 import {isSomnia,initialSomniaState,gearTotals,checkSomniaEquipment,somniaLimits,somniaRegenPerSecond,slots,gear,type SomniaSlot,type SomniaState} from "./somnia_state.ts";
 export type SomniaOperation=
+ {kind:"allocateLuck";points:number}|{kind:"restoreImportedPickaxes"}|
  {kind:"openRift";id:string;template:string;ratio:1|2|3|4}|
  {kind:"enterRift"|"exitRift"|"closeRift"|"collect";id:string}|
- {kind:"volley";charge:number;streams:1|2|3;target:"practice"|"goliath"|"biome";targetId?:string;clearLineConfirmed?:true;distanceMeters?:number}|
+ {kind:"volley";charge:number;streams:1|2|3;target:"practice"|"goliath"|"biome";targetId?:string;clearLineConfirmed?:true;distanceMeters?:number;approach?:number[]}|
  {kind:"biomeMove";to:number;clearRouteConfirmed:true}|{kind:"biomeClaim";targetId:string}|{kind:"biomeHarvest";nodeId:string;count:number;toolId?:string}|{kind:"biomeCache"}|{kind:"biomeSurvey"}|
  {kind:"craft";recipe:"training_set_25"|"training_set_8";count:number}|
  {kind:"equip";equipment:Record<SomniaSlot,string|null>}|
@@ -97,6 +98,13 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
   require(op&&typeof op==="object"&&!Array.isArray(op),"ACTION");
   let detail:Record<string,unknown>={},start=used,beforeSpent=spent,physical=0;
   switch(op.kind){
+   // E400-R1 / source14: two already-owned ITEM118 pickaxes omitted by the partial checkpoint import.
+   // Explicit, one-use scoped reconciliation; no implicit grant to another save.
+   case "restoreImportedPickaxes":{
+    require(session.projectId==="somnia_orario_current"&&session.sessionId==="somnia_main"&&session.gameClock==="D12 14:18:19.382"&&st.activeRift==="rift_A004_001"&&st.rifts[st.activeRift]?.biome?.dead.length===0&&!Object.hasOwn(p.inventory,"ITEM118"),"IMPORT_RECONCILIATION_SCOPE");
+    add("ITEM118",2);detail={item:"ITEM118",quantity:2,source:"E400-R1/source14",reconciliation:true};break;
+   }
+   case "allocateLuck":{require(whole(op.points,1,100000)&&whole(p.stats.free_stats,op.points,1e9)&&num(p.stats.LUK,0,1e9-op.points),"STAT_POINTS");const before=p.stats.LUK;p.stats.LUK+=op.points;p.stats.free_stats-=op.points;detail={stat:"LUK",before,after:p.stats.LUK,points:op.points,free:p.stats.free_stats};break;}
    case "openRift":{
     const profile=biomeProfile(pack.worldId,pack.biomeCatalog,op.template,pack.biomeVariants);
     require(!st.activeRift&&typeof op.id==="string"&&/^rift_[A-Za-z0-9_]{1,48}$/.test(op.id)&&!Object.hasOwn(st.rifts,op.id)&&
@@ -137,9 +145,16 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     const n=[1,5,10,15,25][tier],extra=[0,4,3,2,1][tier],per=Math.ceil((10+(n-1)*extra+n*10*(op.charge-1))*.8055);
     const main=(4+2*(op.charge-1))/(has("ITEM148")?1.25:1);
     const bonus=pl>=100 ? .30:pl>=75 ? .25+(pl-75)*.05/25:pl>=50 ? .20+(pl-50)*.05/25:pl>=25 ? .15+(pl-25)*.05/25:.10+(pl-1)*.05/24;
-    const efficiency=Math.min(1,.20+.008*(pl-1)+(has("ITEM139") ? .15 : 0)+(op.target==="goliath"?bonus:0));
+    const efficiency=Math.min(1,.20+.008*(pl-1)+(has("ITEM139") ? .15 : 0)+((op.target==="goliath"||op.target==="biome")?bonus:0));
     // E970: all completed casts held until simultaneous release.
     physical=op.streams===1?main:main/efficiency;
+    const formationSeconds=physical;
+    let approachMeters=0;
+    if(op.approach!==undefined){
+     require(op.target==="biome"&&op.clearLineConfirmed===true&&Array.isArray(op.approach)&&op.approach.length>=1&&op.approach.length<=11,"BIOME_APPROACH_INVALID");
+     const b=currentBiome();for(const to of op.approach){require(whole(to,0,11),"BIOME_ROUTE_CONFIRMATION");approachMeters+=biomeMove(b,to);}
+     physical=Math.max(formationSeconds,approachMeters/5);
+    }
     pay(per*op.streams);advance(physical);
     let impact=0;
     if(op.target==="goliath"){
@@ -173,7 +188,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     const gainXp=op.streams===1?6.5:13;gain("SK021",gainXp*op.streams);
     if(op.streams>1){st.parallelRemainderMs+=1000*(main/efficiency);const minutes=Math.floor(st.parallelRemainderMs/60000);
      st.parallelRemainderMs-=minutes*60000;gain("SK014",5*minutes);}
-    detail={...detail,streams:op.streams,arrows:n*op.streams,charge:op.charge,costPerVolley:per,formationSeconds:op.streams===1?main:main/efficiency};break;
+    detail={...detail,streams:op.streams,arrows:n*op.streams,charge:op.charge,costPerVolley:per,formationSeconds,...(op.approach?{approachMeters,approachSeconds:approachMeters/5,heldSeconds:Math.max(0,approachMeters/5-formationSeconds)}:{})};break;
    }
    case "collect":{
     const r=getRift(op.id);require(st.activeRift===op.id&&r.template==="goliath"&&r.defeated&&!r.collected,"LOOT_NOT_AVAILABLE");
@@ -190,7 +205,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     require(op.toolId===undefined||!!tool,"BIOME_TOOL_NOT_OWNED");
     const harvest=biomeHarvest(b,op.nodeId,op.count,tool?.power??0);
     // Actual portable equipment and finite physical stock, never automatic mass mining.
-    physical=harvest.seconds/(tool?.speed??1);advance(physical);add(harvest.item,harvest.quantity);detail={...harvest,physicalSeconds:physical};break;
+    physical=harvest.seconds/((tool?.speed??1)*(op.toolId==="ITEM118"&&harvest.item.endsWith("_ore")?1.2:1));advance(physical);add(harvest.item,harvest.quantity);detail={...harvest,physicalSeconds:physical};break;
    }
    case "craft":{
     require(["training_set_25","training_set_8"].includes(op.recipe)&&whole(op.count,1,20)&&whole(p.stats.SK039_level,1,100),"CRAFT_RECIPE");

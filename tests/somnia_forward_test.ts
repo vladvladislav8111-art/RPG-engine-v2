@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type {LabPack} from "../src/rpg_lab_v1/engine.ts";
 import type {LabSession} from "../src/rpg_lab_v1/session.ts";
 import {resolveSomniaPlan,somniaGoliathLoot,somniaSkillGain,type SomniaOperation} from "../src/rpg_lab_v1/somnia_turn.ts";
-import {effectiveSomniaPack,initialEquipment,validateSomniaState} from "../src/rpg_lab_v1/somnia_state.ts";
+import {effectiveSomniaPack,initialEquipment,initialSomniaState,validateSomniaState} from "../src/rpg_lab_v1/somnia_state.ts";
 import {somniaAssessment,somniaIdentity} from "../src/rpg_lab_v1/somnia_npc_policy.ts";
 import type {LabWorldEvidence} from "../src/rpg_lab_v1/world_evidence.ts";
 import {GoogleDocsLabStorage,emptyLabDocument,withLabDocsScope,type DocsRead,type DocsTransport} from "../src/rpg_lab_v1/google_docs_storage.ts";
@@ -221,4 +221,33 @@ Deno.test("Finite resource and chest ledger, no duplicate drops, completed only 
  const harvested=biomeHarvest(r,n.id,n.stock,100);assert.equal(harvested.quantity,n.stock);assert.throws(()=>biomeHarvest(r,n.id,1,100),/BIOME_HARVEST/);
  const visit=(room:number,parent=-1)=>{for(const m of layout[room].creatures){biomeTarget(r,m.id);biomeKill(r,m.id);biomeClaim(r,m.id);assert.throws(()=>biomeClaim(r,m.id),/BIOME_CLAIM/);}if(layout[room].cache){biomeOpenCache(r);assert.throws(()=>biomeOpenCache(r),/BIOME_CACHE/);}for(const e of layout[room].edges)if(e.to!==parent){biomeMove(r,e.to);visit(e.to,room);biomeMove(r,room);}};
  assert.equal(biomeCompleted(r),false);visit(0);assert.equal(biomeCompleted(r),true);validateBiomeRun(r);
+});
+Deno.test("Somnia: 100 luck points are conserved and cannot be allocated twice",()=>{
+ const s=setup(),before=JSON.stringify(s),e=event("luck",s.gameClock,[{kind:"allocateLuck",points:100}]);
+ const r=resolveSomniaPlan(pack,s,e);assert.equal(r.player.stats.LUK,110);assert.equal(r.player.stats.free_stats,0);
+ assert.equal(r.receipt[0].externalSeconds,0);assert.equal(JSON.stringify(s),before);
+ assert.throws(()=>resolveSomniaPlan(pack,{...s,player:r.player},e),/STAT_POINTS/);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("bad",s.gameClock,[{kind:"allocateLuck",points:101}])),/STAT_POINTS/);
+});
+Deno.test("Boss objective: approach and formation overlap; claim once; unlock desert without killing side mobs",()=>{
+ let s=setup();s.player.somnia=initialSomniaState(pack,s);s.player.somnia.completedBiomes=["a001","a002","a003","a004"];
+ const enter=event("a005","D12 14:06:29.382",[{kind:"openRift",id:"rift_boss",template:"a005",ratio:4},{kind:"enterRift",id:"rift_boss"}]);
+ let r=resolveSomniaPlan(pack,s,enter);s={...s,player:r.player,gameClock:enter.time};
+ const b=s.player.somnia!.rifts.rift_boss.biome!,rooms=biomeLayout(b),boss=rooms.at(-1)!;
+ const route:number[]=[];function find(x:number,parent:number):boolean{if(x===boss.id)return true;for(const e of rooms[x].edges){if(e.to===parent)continue;route.push(e.to);if(find(e.to,x))return true;route.pop();}return false;}assert.ok(find(0,-1));
+ const attack=event("attack","D12 14:07:00.382",[{kind:"volley",target:"biome",targetId:boss.creatures[0].id,streams:3,charge:8,clearLineConfirmed:true,distanceMeters:25,approach:route}]);
+ r=resolveSomniaPlan(pack,s,attack);s={...s,player:r.player,gameClock:attack.time};assert.equal(r.receipt[0].detail.arrows,30);assert.equal(r.receipt[0].detail.costPerVolley,594);assert.equal(r.receipt[0].detail.hitCount,1);
+ assert.ok(biomeCompleted(s.player.somnia!.rifts.rift_boss.biome!));assert.equal(s.player.somnia!.rifts.rift_boss.biome!.dead.length,1);
+ const claim=event("claim","D12 14:07:02.382",[{kind:"biomeClaim",targetId:boss.creatures[0].id}]);r=resolveSomniaPlan(pack,s,claim);s={...s,player:r.player,gameClock:claim.time};assert.equal(s.player.inventory["biome.slime_sovereign_core"],1);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("repeat","D12 14:07:04.382",[{kind:"biomeClaim",targetId:boss.creatures[0].id}])),/CLAIM_UNAVAILABLE/);
+ r=resolveSomniaPlan(pack,s,event("desert","D12 14:07:35.382",[{kind:"exitRift",id:"rift_boss"},{kind:"closeRift",id:"rift_boss"},{kind:"openRift",template:"a006",id:"rift_desert",ratio:4},{kind:"enterRift",id:"rift_desert"}]));
+ assert.ok(r.player.somnia!.completedBiomes!.includes("a005"));assert.equal(r.player.somnia!.activeRift,"rift_desert");assert.equal(biomeView(r.player.somnia!.rifts.rift_desert.biome!).environment,"Песчаные дюны");assert.equal(r.player.resources.rift_cores,1);
+});
+Deno.test("Partial checkpoint inventory repair is explicit, scoped and idempotent",()=>{
+ const s=setup();s.sessionId="somnia_main";s.gameClock="D12 14:18:05.382";
+ const enter=event("test-entry","D12 14:18:19.382",[{kind:"openRift",id:"rift_A004_001",template:"a004",ratio:4},{kind:"enterRift",id:"rift_A004_001"}]);
+ const r=resolveSomniaPlan(pack,s,enter),state={...s,player:r.player,gameClock:enter.time};
+ const fix=event("test-reconcile",state.gameClock,[{kind:"restoreImportedPickaxes"}]);const result=resolveSomniaPlan(pack,state,fix);assert.equal(result.player.inventory.ITEM118,2);assert.equal(state.player.inventory.ITEM118,undefined);
+ assert.throws(()=>resolveSomniaPlan(pack,{...state,player:result.player},fix),/IMPORT_RECONCILIATION_SCOPE/);
+ assert.throws(()=>resolveSomniaPlan(pack,{...state,sessionId:"other_session"},fix),/IMPORT_RECONCILIATION_SCOPE/);
 });
