@@ -181,7 +181,7 @@ Deno.test("Somnia actor goals are real motives, not GM constraints; settings and
  assert.deepEqual(somniaIdentity(p,"NPC-AIZ").knownFacts,[]);
 });
 
-import {biomeSeed,biomeLayout,createBiomeRun,validateBiomeRun,validateBiomeCatalog,biomeProfile,biomeHarvest,biomeOpenCache,biomeMove,biomeTarget,biomeKill,biomeClaim,biomeCompleted,resolvedBiomes,somniaBiomes} from "../src/rpg_lab_v1/biome_catalog.ts";
+import {biomeSeed,biomeLayout,biomeView,createBiomeRun,validateBiomeRun,validateBiomeCatalog,biomeProfile,biomeHarvest,biomeOpenCache,biomeMove,biomeTarget,biomeKill,biomeClaim,biomeCompleted,resolvedBiomes,somniaBiomes} from "../src/rpg_lab_v1/biome_catalog.ts";
 Deno.test("Procedural catalog: 1000 compact variants, unique deterministic layouts, bounded connected map",()=>{
  const variants=Object.fromEntries(Array.from({length:1000},(_,i)=>["test_"+i,{profileId:"base",name:"Test "+i}]));
  const profile={...somniaBiomes.a004,requires:[]};
@@ -206,7 +206,7 @@ Deno.test("A004 preview is deterministic, cost/time and core ledger, no reset on
  let state={...s,player:a.player,gameClock:e.time};validateSomniaState(pack,state);
  const b=state.player.somnia!.rifts.rift_a004.biome!,edge=biomeLayout(b)[0].edges[0];
  const moved=resolveSomniaPlan(pack,state,event("bio2","D12 14:07:29.382",[{kind:"biomeMove",to:edge.to,clearRouteConfirmed:true}]));
- state={...state,player:moved.player,gameClock:"D12 14:07:29.382"};const target=biomeLayout(b)[edge.to].creatures[0].id;
+ state={...state,player:moved.player,gameClock:"D12 14:07:29.382"};const target=biomeLayout(b)[edge.to].creatures[0].id;assert.equal(biomeView(state.player.somnia!.rifts.rift_a004.biome!).creatures[0].id,target);
  const attack=event("bio3","D12 14:08:29.382",[{kind:"volley",target:"biome",targetId:target,charge:1,streams:1,clearLineConfirmed:true,distanceMeters:10},{kind:"biomeClaim",targetId:target}]);
  const kill=resolveSomniaPlan(pack,state,attack);state={...state,player:kill.player,gameClock:attack.time};validateSomniaState(pack,state);
  assert.throws(()=>resolveSomniaPlan(pack,state,event("duplicate","D12 14:09:29.382",[{kind:"biomeClaim",targetId:target}])),/BIOME_CLAIM_UNAVAILABLE/);
