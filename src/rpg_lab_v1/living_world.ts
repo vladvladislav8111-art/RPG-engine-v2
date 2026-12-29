@@ -214,7 +214,8 @@ export function buildLabSceneBrief(pack:LabPack,session:LabSession,req:LabSceneB
    "No omniscient knowledge transfer, and no borrowed feature familiarity",
    "Character flaws, anger and unresolved conflicts may persist without an apology",
    "NPCs can interact with other NPCs and pursue their own commitments",
-   "Do not overwrite confirmed actions or invent outcomes from proposals"
+   "Do not overwrite confirmed actions or invent outcomes from proposals",
+   ...(isSomnia(pack)?["Canon voice/deep cores guide identity only; do not activate future relationships, arcs, locations, secrets or dialogue without this campaign’s own source-backed memory."]:[])
   ],
  };
 }
