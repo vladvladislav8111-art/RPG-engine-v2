@@ -29,7 +29,19 @@ export function validateLabContinuousRules(rules:Record<string,LabContinuousRule
  }
  for(const r of Object.values(rules))if(Object.keys(r.resourceRatesPerHour).some(k=>gates.has(k)))throw Error("LAB_CONTINUOUS_GATE_MUTATION");
 }
-export function resolveLabContinuousProcesses(pack:LabPack,session:LabSession,event:LabTurnWithPlan,engineCalculated=false){
+// Only the confirmed, ungated single-resource rule of the Somnia import is
+// eligible for interleaving. Other campaigns retain their start-of-turn semantics.
+export function somniaPassiveManaRate(pack:LabPack):number{
+ const r=pack.continuousRules?.passiveMana;
+ if(pack.projectId!=="somnia_orario_current"||pack.worldId!=="danmachi.somnia"||
+  !r||r.activeResource!==undefined||r.locationIds!==undefined||
+  Object.keys(r.resourceRatesPerHour).length!==1)return 0;
+ const rate=r.resourceRatesPerHour.mp;
+ return Number.isFinite(rate)&&rate>0?rate:0;
+}
+export function resolveLabContinuousProcesses(pack:LabPack,session:LabSession,event:LabTurnWithPlan,engineCalculated=false,
+ interleaved?:ContinuousReceipt){
+
  const receipt:ContinuousReceipt[]=[];
  if(!pack.continuousRules||event.kind!=="player_turn")return {event,receipt};
  if(event.playerSystem||event.linos)throw Error("LAB_CONTINUOUS_BESPOKE_SYSTEM_CONFLICT");
@@ -49,12 +61,13 @@ export function resolveLabContinuousProcesses(pack:LabPack,session:LabSession,ev
   if(rule.activeResource!==undefined&&original[rule.activeResource]!==1)continue;
   if(rule.locationIds&&(!rule.locationIds.includes(session.player.locationId??"")||
     (event.playerLocationId!==undefined&&event.playerLocationId!==session.player.locationId)))continue;
-  let hours=elapsed/3600000;
+  const prior=ruleId==="passiveMana"&&somniaPassiveManaRate(pack)>0&&engineCalculated?interleaved:undefined;
+  let hours=Math.max(0,elapsed/3600000-(prior?.elapsedSeconds??0)/3600);
   for(const [key,rate] of Object.entries(rule.resourceRatesPerHour)){
    const d=pack.resources[key],value=resources[key]??d.min;
    hours=Math.max(0,Math.min(hours,rate>0?(d.max-value)/rate:(value-d.min)/-rate));
   }
-  if(hours<=0)continue;
+  if(hours<=0){if(prior&&prior.workedSeconds>0)receipt.push({...prior,elapsedSeconds:elapsed/1000});continue;}
   const deltas:Record<string,number>={};
   for(const [key,rate] of Object.entries(rule.resourceRatesPerHour)){
    const d=pack.resources[key],old=resources[key]??d.min;
@@ -62,7 +75,8 @@ export function resolveLabContinuousProcesses(pack:LabPack,session:LabSession,ev
    const v=Math.max(d.min,Math.min(d.max,old+rate*hours));
    resources[key]=v;deltas[key]=v-old;
   }
-  receipt.push({ruleId,elapsedSeconds:elapsed/1000,workedSeconds:hours*3600,deltas});
+  if(prior)deltas.mp=(deltas.mp??0)+(prior.deltas.mp??0);
+  receipt.push({ruleId,elapsedSeconds:elapsed/1000,workedSeconds:hours*3600+(prior?.workedSeconds??0),deltas});
  }
  if(!receipt.length)return {event,receipt};
  const deltas=Object.fromEntries(Object.entries(resources).map(([k,v])=>[k,v-(original[k]??0)]).filter(([,v])=>v!==0));

@@ -128,6 +128,16 @@ Deno.test("300 actual RPG Lab semantic turns with persisted archive and no KV",a
   .set(key,await encodeLabSession(session,pack,1)).commit();
  const old=config.rpgLabAutonomous;config.rpgLabAutonomous=true;
  try{
+  const before=f.writes;
+  const draft={projectId:"alpha",sessionId:"main",expectedRevision:1,expectedPackRevision:1,
+   event:{sourceRef:"turn1",time:"D1 00:06",kind:"player_turn",summary:"Preview flight.",knownBy:[],gmConfirmed:true as const,
+    engineActions:[{ruleId:"flight",count:2}]}};
+  const trial=await withLabDocsScope(()=>commitLabCampaignEventInKv(db,draft,undefined,true));
+  assert.ok("prepared" in trial&&trial.prepared);
+  assert.deepEqual(trial.resourceChanges,[{id:"fuel",before:1000,after:998}]);
+  assert.equal(trial.revision,1);
+  await assert.rejects(commitLabCampaignEventInKv(db,{...draft,expectedRevision:2},undefined,true),/REVISION_CONFLICT/);
+  assert.equal(f.writes,before);
   for(let i=1;i<=300;i++){
    const h=Math.floor(i/60),m=i%60,clock="D1 "+String(h).padStart(2,"0")+":"+String(m).padStart(2,"0");
    const result=await withLabDocsScope(()=>commitLabCampaignEventInKv(db,{projectId:"alpha",sessionId:"main",expectedRevision:i,
@@ -486,4 +496,16 @@ Deno.test("Stage6 roleplay preview bounds forecast without rejecting long time j
  assert.ok(view.engineAutonomy?.previewTruncated);
  assert.equal(view.engineAutonomy?.confirmedRecentWorldActions[0].sourceRef,"audit01");
  assert.equal(view.resolutionRequired,false);
+});
+
+Deno.test("Saved campaign size is independent of the client job limit",async()=>{
+ const {evaluateLabPack}=await import("../src/rpg_lab_v1/engine.ts");
+ const {stage6Fixture}=await import("../src/rpg_lab_v1/stage6_playtest.ts");
+ const {pack,session}=stage6Fixture();
+ const {withSessionDefaults}=await import("../src/rpg_lab_v1/session.ts");
+ const jobs=[{id:"forecast",kind:"world_tick",args:{fromMinute:1440,toMinute:1441,npcIds:[Object.keys(pack.npcProfiles)[0]]}}];
+ const large={...session,extra:"x".repeat(65000)};
+ assert.throws(()=>evaluateLabPack(pack,withSessionDefaults(jobs,large)),/BATCH_LIMIT/);
+ const result=evaluateLabPack(pack,jobs,raw=>withSessionDefaults(raw,large));
+ assert.equal(result.results[0].ok,true,result.results[0].error);
 });

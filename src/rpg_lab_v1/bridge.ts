@@ -25,7 +25,7 @@ export type LabSessionLoader=(projectId:string,sessionId:string)=>Promise<{
 }>;
 const projectId=/^[A-Za-z0-9_-]{3,64}$/;
 const record=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
-export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPackLoader,loadSources?:LabSourceLoader,loadSession?:LabSessionLoader):Promise<WorldV3BatchRequest>{
+export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPackLoader,loadSources?:LabSourceLoader,loadSession?:LabSessionLoader,previewTurn?:(project:string,session:string,revision:number,packRevision:number,event:import("./turn_guard.ts").LabTurnWithPlan)=>Promise<unknown>):Promise<WorldV3BatchRequest>{
  if(!req||!Array.isArray(req.jobs)||req.jobs.length>12)throw Error("LAB_BRIDGE_INVALID_BATCH");
  const jobs=[];
  for(const job of req.jobs){
@@ -100,11 +100,11 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
    if(!Array.isArray(ids)||ids.length>16||
      ids.some(x=>typeof x!=="string"||!loaded.pack.npcProfiles[x]))
     throw Error("LAB_TICK_BRIDGE_NPCS_INVALID");
-   const sourceJobs=withSessionDefaults([{
+   const sourceJobs:LabJob[]=[{
     id:"lab.tick",kind:"world_tick",
     args:{fromMinute:from,toMinute:spec.toMinute,npcIds:ids},
-   }],loaded.session);
-   const resolved=evaluateLabPack(loaded.pack,sourceJobs);
+   }];
+   const resolved=evaluateLabPack(loaded.pack,sourceJobs,raw=>withSessionDefaults(raw,loaded.session));
    if(!resolved.results[0].ok)
     throw Error("LAB_TICK_EVALUATION_FAILED:"+resolved.results[0].error);
    jobs.push({...job,payload:{rpgLabEvaluatedV1:{
@@ -123,6 +123,17 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
    if(loaded.pack.projectId!==spec.projectId||loaded.session.projectId!==spec.projectId||
       loaded.session.sessionId!==spec.sessionId)
     throw Error("LAB_SESSION_BRIDGE_PROJECT_MISMATCH");
+   let turnPreview:unknown;
+   if(spec.prepareTurn!==undefined){
+    const t=spec.prepareTurn;
+    if(!previewTurn||!record(t)||!record(t.event)||JSON.stringify(t).length>60000||
+       Object.keys(t).some(k=>!["expectedRevision","expectedPackRevision","event"].includes(k)))
+      throw Error("LAB_PREVIEW_REQUEST_INVALID");
+    if(t.expectedRevision!==loaded.sessionRevision||t.expectedPackRevision!==loaded.packRevision)
+      throw Error("LAB_REVISION_CONFLICT");
+    turnPreview=await previewTurn(spec.projectId,spec.sessionId,loaded.sessionRevision,loaded.packRevision,
+      t.event as import("./turn_guard.ts").LabTurnWithPlan);
+   }
    const memoryReq=spec as LabMemoryViewRequest;
    let view=reviewLabSessionMemory(loaded.pack,loaded.session,memoryReq);
    if(loaded.readArchivedMemories){
@@ -191,6 +202,7 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
    }:null;
    jobs.push({...job,payload:{rpgLabSessionResolvedV1:{
     ...view,packRevision:loaded.packRevision,sessionRevision:loaded.sessionRevision,
+    ...(turnPreview?{turnPreview}:{}),
     ...(audit?{playerAudit:audit}:{}),
     ...(compact?{compactPlayerAudit:compact}:{}),
     ...(huntPreview?{huntPreview:{...huntPreview,readOnly:true,committed:false}}:{}),
