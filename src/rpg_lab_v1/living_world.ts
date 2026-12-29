@@ -1,3 +1,4 @@
+import {somniaIdentity} from "./somnia_npc_policy.ts";
 /** RPG Lab Living World V1.
  * Pure, source-bounded roleplay continuity and project review. Never writes state.
  * The model may supply prose, but it may not silently turn a proposal into history.
@@ -121,7 +122,7 @@ export function buildLabSceneBrief(pack:LabPack,session:LabSession,req:LabSceneB
  if(!Number.isInteger(max)||max<1||max>24)throw Error("LAB_SCENE_MEMORY_LIMIT_INVALID");
  const event=req.eventRef?session.events.find(x=>x.sourceRef===req.eventRef):undefined;
  const actors=req.npcIds.map(npcId=>{
-  const identity=pack.npcProfiles[npcId],state=session.npcs[npcId];
+  const identity=somniaIdentity(pack,npcId),state=session.npcs[npcId];
   const witnessed=!!event?.knownBy.includes(npcId);
   const sourceMemory=state?.memories.find(m=>m.sourceRef===req.eventRef);
   const observation=sourceMemory?
@@ -210,4 +211,3 @@ export function buildLabSceneBrief(pack:LabPack,session:LabSession,req:LabSceneB
   ],
  };
 }
-

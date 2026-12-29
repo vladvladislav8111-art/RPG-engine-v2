@@ -1,3 +1,5 @@
+import {somniaIdentity,somniaAssessment} from "./somnia_npc_policy.ts";
+import {isSomnia} from "./somnia_state.ts";
 /** Versioned, generic NPC policy. Only source-grounded administrative work
  * is authorized by default; no new powers, successful attacks, knowledge,
  * romance or invented physical outcomes. World packs may add bespoke rules.
@@ -14,7 +16,7 @@ const words=(s:string)=>new Set((s.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu)??[]
 const hash=(s:string)=>{let a=2166136261,b=3812015801;for(let i=0;i<s.length;i++){a=Math.imul(a^s.charCodeAt(i),16777619)>>>0;b=Math.imul(b^s.charCodeAt(i),2246822519)>>>0;}return a.toString(16).padStart(8,"0")+b.toString(16).padStart(8,"0");};
 export function profileReportId(speaker:string,listener:string){return "policy.report."+hash(speaker+"|"+listener);}
 export function configuredProfileReport(pack:LabPack,speaker:string,listener:string,routeId:string){
- const a=pack.npcProfiles[speaker],b=pack.npcProfiles[listener];
+ const a=somniaIdentity(pack,speaker),b=somniaIdentity(pack,listener);
  return pack.autonomyRules?.profilePolicy===PROFILE_POLICY_VERSION&&speaker!==listener&&!!a?.faction&&a.faction===b?.faction&&routeId===profileReportId(speaker,listener);
 }
 export function profileInterest(profile:LabNpc,fact:LabWorldEvidence,memory:LabMemory){
@@ -31,7 +33,9 @@ export function profileStance(profile:LabNpc,reported:boolean):LabNpcDecisionSta
  return "approach";
 }
 export function profileAssessment(pack:LabPack,session:LabSession,npcId:string,facts:LabWorldEvidence[],memories:LabMemory[],to:number){
- const profile=pack.npcProfiles[npcId],state=session.npcs[npcId];
+ const profile=somniaIdentity(pack,npcId),state=session.npcs[npcId];
+ const custom=somniaAssessment(pack,session,npcId,facts,memories,to);if(custom)return custom;
+ if(isSomnia(pack)&&profile!==pack.npcProfiles[npcId])return null;
  if(!profile?.goals.length||!state)return null;
  const last=state.decisions?.["policy.assess"]?.madeAtMinute??-1;
  const obsolete=new Set(facts.flatMap(f=>f.supersedesFactId?[f.supersedesFactId]:[]));
@@ -52,7 +56,7 @@ export function profileAssessment(pack:LabPack,session:LabSession,npcId:string,f
  const reported=selected.some(x=>["report","rumor","deduction"].includes(x.memory.channel??""));
  return {id:"policy.case."+hash(npcId+"|"+origin),stance:profileStance(profile,reported),
   evidenceRefs:[...new Set(selected.map(x=>x.memory.sourceRef))],
-  action:"Open source-grounded assessment",outcome:reported?"An assessment docket was opened. Reports remain unverified.":"An assessment docket was opened from personally observed evidence."};
+  title:"Source-grounded assessment",reviewMinutes:30,action:"Open source-grounded assessment",outcome:reported?"An assessment docket was opened. Reports remain unverified.":"An assessment docket was opened from personally observed evidence."};
 }
 export function profileProjectRule(projectId:string,stage:string,status:LabProjectStatus){
  if(!projectId.startsWith("policy.case."))return undefined;
@@ -65,7 +69,7 @@ export function profileProjectRule(projectId:string,stage:string,status:LabProje
 /** Administrative routine is actually recorded, not silently 'assumed'.
  * A long jump coalesces due reviews into a single auditable interval. */
 export function profileRoutine(pack:LabPack,session:LabSession,npcId:string,to:number){
- const p=pack.npcProfiles[npcId];if(!p?.goals.length)return null;
+ const p=somniaIdentity(pack,npcId);if(!p?.goals.length)return null;
  const previous=labClockMinute(session.gameClock);if(previous===null)return null;
  const prior=session.npcs[npcId]?.decisions?.["policy.routine"]?.madeAtMinute??session.profilePolicyEpochMinute??previous;
  const offset=480+(parseInt(hash(npcId).slice(0,8),16)%480);

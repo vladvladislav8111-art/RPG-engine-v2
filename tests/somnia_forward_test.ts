@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import type {LabPack} from "../src/rpg_lab_v1/engine.ts";
+import type {LabSession} from "../src/rpg_lab_v1/session.ts";
+import {resolveSomniaPlan,somniaGoliathLoot,somniaSkillGain,type SomniaOperation} from "../src/rpg_lab_v1/somnia_turn.ts";
+import {effectiveSomniaPack,initialEquipment,validateSomniaState} from "../src/rpg_lab_v1/somnia_state.ts";
+import {somniaAssessment,somniaIdentity} from "../src/rpg_lab_v1/somnia_npc_policy.ts";
+import type {LabWorldEvidence} from "../src/rpg_lab_v1/world_evidence.ts";
+import {GoogleDocsLabStorage,emptyLabDocument,withLabDocsScope,type DocsRead,type DocsTransport} from "../src/rpg_lab_v1/google_docs_storage.ts";
+const projectId="somnia_orario_current",sessionId="isolated";
+const npc=(name:string)=>({name,canonRef:"canon."+name,traits:["Careful"],goals:["Old generic goal"],knownFacts:[]});
+const pack:LabPack={schema:"RPG_LAB_PACK_V1",projectId,worldId:"danmachi.somnia",formulas:{},
+ resources:{hp:{min:0,max:2794.3645833335},mp:{min:0,max:4530.5},valis:{min:0,max:1e12},rift_cores:{min:0,max:3},
+ ...Object.fromEntries(["SK020","SK021","SK055","SK043","SK014","SK011"].flatMap(id=>[[id+"_level",{min:1,max:100}],[id+"_xp",{min:0,max:1e9}]]))},
+ lootTables:{},prices:{},economy:{taxRate:0},locations:{room:{name:"Room",kind:"room",neighbors:{}}},
+ npcProfiles:{"NPC-FINN":npc("Finn"),"NPC-HEPHAESTUS":npc("Hephaestus"),"NPC-OURANOS":npc("Ouranos")},progression:{},
+ continuousRules:{passiveMana:{resourceRatesPerHour:{mp:90078.9}}}};
+const setup=():LabSession=>({schema:"RPG_LAB_SESSION_V1",projectId,sessionId,gameClock:"D12 14:06:15.382",roleplayGuard:"strict",
+ player:{resources:{hp:2794.3645833335,mp:4530.5,valis:1256057,rift_cores:0,SK020_level:53,SK020_xp:10690,SK021_level:61,SK021_xp:12149,
+ SK055_level:5,SK055_xp:169.5,SK043_level:14,SK043_xp:5,SK014_level:34,SK014_xp:3915,SK011_level:28,SK011_xp:2105},
+ stats:{STR:27.625,DEX:44,VIT:209,INT:329,WIS:290,LUK:10,level:40,xp:8680,xp_threshold:8680,free_stats:100,SK007_level:42,SK007_xp:1160,SK007_threshold:8865,SK039_level:28,SK039_xp:1655.5,SK039_threshold:3965},
+ inventory:{...Object.fromEntries(Object.values(initialEquipment).map(id=>[id!,1])),"RES-017":267,ITEM209:1,ITEM201:1,ITEM210:2},locationId:"room"},
+ discovered:["room"],npcs:{"NPC-FINN":{knownFacts:[],memories:[]},"NPC-HEPHAESTUS":{knownFacts:[],memories:[]},"NPC-OURANOS":{knownFacts:[],memories:[]}},events:[]});
+const event=(sourceRef:string,time:string,somniaPlan:SomniaOperation[])=>({sourceRef,time,kind:"player_turn",summary:"Isolated forward mechanics",gmConfirmed:true as const,knownBy:[],somniaPlan});
+const battle:SomniaOperation[]=[{kind:"openRift",id:"rift_test",ratio:4,template:"goliath"},{kind:"enterRift",id:"rift_test"},
+ {kind:"volley",charge:8,streams:3,target:"goliath",clearLineConfirmed:true},{kind:"collect",id:"rift_test"},
+ {kind:"exitRift",id:"rift_test"},{kind:"closeRift",id:"rift_test"}];
+Deno.test("Somnia E970 reproduction, separate loot, gate and three-stream overlap",()=>{
+ const s=setup(),before=JSON.stringify(s),e=event("turn1","D12 14:08:15.382",battle);
+ const a=resolveSomniaPlan(pack,s,e);
+ const d=a.receipt[2].detail;
+ assert.equal(d.costPerVolley,594);assert.equal(d.arrows,30);assert.equal(d.hitCount,5);assert.equal(d.hpRemoved,240000);
+ assert.ok(Math.abs((d.formationSeconds as number)-18.41432225)<1e-6);
+ assert.ok(Math.abs((d.rawPerArrow as number)-55663.797765)<1e-6);
+ assert.equal(a.receipt[0].mpSpent,387);assert.equal(a.player.resources.rift_cores,0);
+ assert.equal(a.player.stats.xp,8680);assert.equal(a.player.stats.free_stats,100);
+ assert.equal(a.player.resources.SK021_xp,12188);assert.equal(a.player.resources.SK014_xp,3920);
+ assert.equal(a.player.stats.SK007_xp,1166.5);assert.equal(a.player.inventory.ITEM192,1);
+ assert.equal((a.receipt[3].detail as {magicStones:number}).magicStones,0);
+ assert.equal(JSON.stringify(s),before);
+ assert.deepEqual(resolveSomniaPlan(pack,s,e),a);
+ validateSomniaState(pack,{...s,player:a.player});
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:08:15.382",[...battle.slice(0,4),{kind:"collect",id:"rift_test"}])),/LOOT_NOT_AVAILABLE/);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:06:16.382",battle)),/TIME_INSUFFICIENT/);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:08:15.382",[...battle.slice(0,2),{kind:"volley",charge:1,streams:1,target:"goliath",clearLineConfirmed:true}])),/COMBAT_REQUIRES_ADJUDICATION/);
+});
+Deno.test("Somnia rift core cap and distinct external/internal time, no farming while idle",()=>{
+ const s=setup(),ops:SomniaOperation[]=Array.from({length:3},(_,i)=>({kind:"openRift",id:"rift_"+i,ratio:4,template:"grove"}));
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:08:15.382",[...ops,{kind:"openRift",id:"rift_4",ratio:4,template:"grove"}])),/RIFT_CORE_LIMIT/);
+ const a=resolveSomniaPlan(pack,s,event("open","D12 14:08:15.382",[...ops,{kind:"enterRift",id:"rift_0"},{kind:"meditate",seconds:240}]));
+ assert.equal(a.player.resources.rift_cores,3);
+ assert.equal(a.receipt.at(-1)?.externalSeconds,60);
+ assert.equal(a.player.resources.SK011_xp,2131);
+ assert.deepEqual(a.player.inventory,s.player.inventory);
+ assert.equal(a.player.stats.xp,s.player.stats.xp);
+});
+Deno.test("Somnia craft consumes confirmed materials and equipment recalculates without free HP",()=>{
+ const s=setup(),a=resolveSomniaPlan(pack,s,event("craft","D12 14:09:15.382",[{kind:"craft",recipe:"training_set_25",count:1}]));
+ assert.equal(a.player.inventory["RES-017"],219);assert.equal(a.player.inventory["somnia.craft.training_set_25"],1);
+ assert.equal(a.player.stats.SK039_xp,1818);assert.equal(a.receipt[0].internalSeconds,125);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 15:06:15.382",[{kind:"craft",recipe:"training_set_25",count:6}])),/CRAFT_MATERIAL_INSUFFICIENT/);
+ const eq={...initialEquipment,head:"ITEM209",body:null};
+ const b=resolveSomniaPlan(pack,s,event("equip","D12 14:08:15.382",[{kind:"equip",equipment:eq}]));
+ const caps=effectiveSomniaPack(pack,{...s,player:b.player}).resources;
+ assert.equal(b.player.stats.INT,274);assert.equal(b.player.stats.VIT,277);
+ assert.ok(caps.hp.max>pack.resources.hp.max);assert.equal(b.player.resources.hp,s.player.resources.hp);
+ assert.ok(caps.mp.max<pack.resources.mp.max);assert.ok(b.player.resources.mp<=caps.mp.max);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:08:15.382",[{kind:"equip",equipment:{...initialEquipment,left:"ITEM201"}}])),/TWO_HANDED/);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("bad","D12 14:08:15.382",[{kind:"equip",equipment:{...initialEquipment,body:"ITEM195"}}])),/NOT_OWNED/);
+});
+Deno.test("Somnia skill overflow and independent boss loot slots",()=>{
+ const s=setup();s.player.stats.SK039_level=1;s.player.stats.SK039_xp=49;
+ somniaSkillGain(s.player,"SK039",100);
+ assert.equal(s.player.stats.SK039_level,3);assert.equal(s.player.stats.SK039_xp,34);
+ for(let i=1;i<=200;i++){
+  const l=somniaGoliathLoot("isolated",i);
+  assert.equal(l.magicStones,0);
+  assert.equal(Object.keys(l.drops).filter(x=>["ITEM198","ITEM204","ITEM205","ITEM206","ITEM207","ITEM208"].includes(x)).length,1);
+  for(const id of ["ITEM192","ITEM193","ITEM194","ITEM195"])assert.equal(l.drops[id],1);
+ }
+});
+Deno.test("Somnia different faction interests, distinct evidence escalation, no omniscience",()=>{
+ const s=setup();
+ const f=(id:string,ref:string,text:string,observedBy:string[]):LabWorldEvidence=>({factId:id,sourceRef:ref,statement:text,scope:"Direct observers",kind:"observed",level:"established",significance:"transformative",observedBy});
+ const evidence=[f("gear","e1","Уникальное снаряжение и неизвестная магия",["NPC-FINN","NPC-HEPHAESTUS"]),f("rift","e2","Независимый разлом и Подземелье",["NPC-FINN","NPC-OURANOS"])];
+ const memory=(actor:string,ref:string,channel:string,text:string)=>({sourceRef:ref,knownBy:[actor],learnedAt:"D12 14:06",summary:text,channel,confidence:"certain",privacy:"private"});
+ const fm=[memory("NPC-FINN","e1","seen",evidence[0].statement),memory("NPC-FINN","e2","seen",evidence[1].statement)];
+ const a=somniaAssessment(pack,s,"NPC-FINN",evidence,fm,18140);
+ assert.ok(a);assert.equal(a.reviewMinutes,10);assert.equal(a.evidenceRefs.length,2);
+ assert.equal(somniaAssessment(pack,s,"NPC-FINN",evidence,[fm[0],fm[0]],18140)?.reviewMinutes,30);
+ assert.equal(somniaAssessment(pack,s,"NPC-OURANOS",evidence,[],18140),null);
+ const b=somniaAssessment(pack,s,"NPC-HEPHAESTUS",evidence,[memory("NPC-HEPHAESTUS","e1","seen",evidence[0].statement)],18140);
+ assert.ok(b);assert.notEqual(a.action,b.action);
+ const c=somniaAssessment(pack,s,"NPC-OURANOS",evidence,[{...memory("NPC-OURANOS","relay","report",evidence[1].statement),originSourceRef:"e2"}],18140);
+ assert.ok(c);assert.equal(c.stance,"defer");assert.equal(c.reviewMinutes,60);
+ assert.ok(somniaIdentity(pack,"NPC-OURANOS").goals[0].includes("устойчивость"));
+ assert.equal(somniaAssessment({...pack,projectId:"other"},s,"NPC-FINN",evidence,fm,18140),null);
+});
+class IsolatedDocs implements DocsTransport {
+ text=emptyLabDocument(projectId);rev=1;writes=0;
+ async read(_id:string):Promise<DocsRead>{return {text:this.text+"\n",revision:String(this.rev),endIndex:this.text.length+2,tabId:"main"};}
+ async replace(_id:string,base:DocsRead,text:string){assert.equal(base.revision,String(this.rev));this.text=text;this.rev++;this.writes++;}
+}
+Deno.test("Somnia authoritative prepare, confirm and reopen using isolated Docs; preview never writes",async()=>{
+ const {commitLabCampaignEventInKv}=await import("../src/rpg_lab_v1/http.ts");
+ const {encodeLabPack}=await import("../src/rpg_lab_v1/storage_codec.ts");
+ const {encodeLabSession,decodeLabSession}=await import("../src/rpg_lab_v1/session_storage.ts");
+ const {config}=await import("../src/config.ts");
+ const fake=new IsolatedDocs(),db=new GoogleDocsLabStorage({[projectId]:"doc-isolated-somnia"},fake);
+ const key=["rpg-lab-v1","sessions",projectId,sessionId];
+ await db.atomic().set(["rpg-lab-v1","projects",projectId],await encodeLabPack(pack,1))
+  .set(key,await encodeLabSession(setup(),pack,1)).commit();
+ const old=config.rpgLabAutonomous;config.rpgLabAutonomous=false;
+ try{
+  const args={projectId,sessionId,expectedPackRevision:1,expectedRevision:1,event:event("turn1","D12 14:08:15.382",battle)};
+  const before=fake.writes;
+  const preview=await withLabDocsScope(()=>commitLabCampaignEventInKv(db,args,undefined,true));
+  assert.ok("prepared" in preview&&preview.prepared);assert.equal(fake.writes,before);
+  const committed=await withLabDocsScope(()=>commitLabCampaignEventInKv(db,args));
+  assert.equal(committed.revision,2);assert.equal(fake.writes,before+1);
+  const stored=await db.get<import("../src/rpg_lab_v1/session_storage.ts").LabSessionStored>(key);
+  const next=await decodeLabSession(stored.value!,pack);
+  assert.equal(next.player.resources.SK021_xp,12188);assert.equal(next.player.inventory.ITEM192,1);
+  assert.equal(next.player.somnia?.nextEncounter,1);assert.equal(next.player.resources.rift_cores,0);
+  await assert.rejects(commitLabCampaignEventInKv(db,{...args,expectedRevision:2}),/ALREADY_APPLIED/);
+  assert.equal(fake.writes,before+1);
+ }finally{config.rpgLabAutonomous=old;}
+});

@@ -1,3 +1,5 @@
+import {resolveSomniaPlan,type SomniaOperation} from "./somnia_turn.ts";
+import {effectiveSomniaPack} from "./somnia_state.ts";
 import {configuredProfileReport,PROFILE_REPORT_DELAY} from "./profile_policy.ts";
 import type {WorldRegistry} from "./world_registry_archive.ts";
 import {elapsedLabMs,labClockMinute} from "./game_clock.ts";
@@ -118,6 +120,7 @@ export type LabConfirmedEvent={
  storyFlagChanges?:LabStoryFlagChange[];storyArcChanges?:LabStoryArcChange[];
  npcTechniqueTraining?:LabTechniqueTraining[];
  playerFeatureChanges?:LabPlayerFeatureChange[];
+ somniaPlan?:SomniaOperation[];
  effects?:{resources?:Record<string,number>;inventory?:Record<string,number>};
  gmConfirmed:true;
 };
@@ -758,7 +761,14 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
     throw Error("LAB_WORLD_PROJECT_REVIEW_REQUIRED:"+due.filter(p=>!reviewed.has(p.projectId))
      .map(p=>p.projectId).join(","));
  }
+ if(event.somniaPlan!==undefined){
+  const result=resolveSomniaPlan(pack,session,event);
+  // Preserve changes to non-mechanical player fields from this semantic event.
+  next.player={...next.player,resources:result.player.resources,stats:result.player.stats,inventory:result.player.inventory,somnia:result.player.somnia};
+ }else if(event.kind==="player_turn"&&Object.keys(session.player.somnia?.rifts??{}).length)
+  throw Error("SOMNIA_OPEN_RIFT_PLAN_REQUIRED");
  if(event.effects!==undefined){
+  const defs=effectiveSomniaPack(pack,session).resources;
   if(!record(event.effects))throw Error("LAB_EVENT_EFFECT_INVALID");
   for(const category of ["resources","inventory"] as const){
    const changes=event.effects[category];
@@ -772,7 +782,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
     const value=(target[key]??0)+delta;
     if(!Number.isFinite(value)||value<0||value>1e12||(category==="inventory"&&!Number.isInteger(value)))
      throw Error("LAB_EVENT_EFFECT_OUT_OF_BOUNDS");
-    if(category==="resources"&&(!pack.resources[key]||value<pack.resources[key].min||value>pack.resources[key].max))
+    if(category==="resources"&&(!defs[key]||value<defs[key].min||value>defs[key].max))
      throw Error("LAB_EVENT_RESOURCE_OUT_OF_BOUNDS");
     target[key]=value;
    }
@@ -840,4 +850,3 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
  validateLabSession(next,pack);
  return next;
 }
-

@@ -1,3 +1,4 @@
+import {validateSomniaState,effectiveSomniaPack,type SomniaState} from "./somnia_state.ts";
 /** Explicit, isolated per-campaign snapshot with source-tagged NPC memory.
  * No inferred NPC feelings; manual edits are user-provided state, not canonical proof.
  */
@@ -50,7 +51,7 @@ export type LabSession={
  schema:"RPG_LAB_SESSION_V1";projectId:string;sessionId:string;gameClock:string;
  /** New sessions default strict; legacy sessions without this flag remain compatible. */
  roleplayGuard?:"strict";
- player:{resources:Record<string,number>;stats:Record<string,number>;inventory:Record<string,number>;locationId?:string;linos?:LinosState;jinwoo?:JinwooState;hero?:OrarioHeroProfile;chromaPalette?:ChromaPaletteState;workOrders?:Record<string,LabWorkOrder>;visibleFeatures?:Record<string,LabPlayerFeature>};
+ player:{somnia?:SomniaState;resources:Record<string,number>;stats:Record<string,number>;inventory:Record<string,number>;locationId?:string;linos?:LinosState;jinwoo?:JinwooState;hero?:OrarioHeroProfile;chromaPalette?:ChromaPaletteState;workOrders?:Record<string,LabWorkOrder>;visibleFeatures?:Record<string,LabPlayerFeature>};
  discovered:string[];npcs:Record<string,LabNpcState>;worldProjects?:Record<string,LabWorldProject>;worldEvidence?:Record<string,LabWorldEvidence>;
  worldRegistryArchive?:{facts:number;projects:number};
  profilePolicyEpochMinute?:number;
@@ -137,7 +138,9 @@ export function validateLabSession(s:LabSession,pack:LabPack):LabSession{
    throw Error("LAB_PLAYER_SYSTEM_WRONG_WORLD_OR_DUPLICATE_PROFILE");
   validateOrarioPlayerState(s.player.jinwoo);
  }
- for(const [k,v] of Object.entries(s.player.resources)){if(!n(v)||!pack.resources[k]||v<pack.resources[k].min||v>pack.resources[k].max)throw Error("LAB_SESSION_RESOURCE_INVALID");}
+ validateSomniaState(pack,s);
+ const resourceDefs=effectiveSomniaPack(pack,s).resources;
+ for(const [k,v] of Object.entries(s.player.resources)){if(!n(v)||!resourceDefs[k]||v<resourceDefs[k].min||v>resourceDefs[k].max)throw Error("LAB_SESSION_RESOURCE_INVALID");}
  for(const v of Object.values(s.player.stats))if(!n(v))throw Error("LAB_SESSION_STAT_INVALID");
  for(const v of Object.values(s.player.inventory))if(!n(v)||!Number.isInteger(v))throw Error("LAB_SESSION_ITEM_INVALID");
  if(!list(s.discovered,500)||s.discovered.some(k=>!pack.locations[k]))throw Error("LAB_SESSION_DISCOVERY_INVALID");
@@ -303,4 +306,3 @@ export function withSessionDefaults(jobs:LabJob[],session:LabSession):LabJob[]{
   return {...job,args};
  });
 }
-

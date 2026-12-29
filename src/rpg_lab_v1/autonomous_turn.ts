@@ -220,8 +220,8 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
     (!state?.decisions?.["policy.assess"]&&!decisionRoom(npcId)))continue;
    world.push({npcId,action:plan.action,outcome:plan.outcome,privacy:"hidden"});
    decisions.push({npcId,subjectId:"policy.assess",stance:plan.stance,reason:"Profile policy: goal-relevant independent sources.",evidenceRefs:plan.evidenceRefs,privacy:"private"});
-   changes.push({projectId:plan.id,expectedRevision:0,record:{ownerNpcId:npcId,originRef:event.sourceRef,title:"Source-grounded assessment",
-    stage:"policy.opened",status:"accepted",privacy:"hidden",startedMinute:to,lastReviewMinute:to,nextReviewMinute:to+30,revision:1,latestEvidenceRef:event.sourceRef}});
+   changes.push({projectId:plan.id,expectedRevision:0,record:{ownerNpcId:npcId,originRef:event.sourceRef,title:plan.title,
+    stage:"policy.opened",status:"accepted",privacy:"hidden",startedMinute:to,lastReviewMinute:to,nextReviewMinute:to+plan.reviewMinutes,revision:1,latestEvidenceRef:event.sourceRef}});
    receipt.reactionIds.push(plan.id);
   }
   if(includeRoutine)for(const npcId of Object.keys(pack.npcProfiles).sort()){
