@@ -180,3 +180,45 @@ Deno.test("Somnia actor goals are real motives, not GM constraints; settings and
  assert.ok(somniaIdentity(p,"NPC-OC-002").goals[0].includes("арендаторами"));
  assert.deepEqual(somniaIdentity(p,"NPC-AIZ").knownFacts,[]);
 });
+
+import {biomeSeed,biomeLayout,biomeView,createBiomeRun,validateBiomeRun,validateBiomeCatalog,biomeProfile,biomeHarvest,biomeOpenCache,biomeMove,biomeTarget,biomeKill,biomeClaim,biomeCompleted,resolvedBiomes,somniaBiomes} from "../src/rpg_lab_v1/biome_catalog.ts";
+Deno.test("Procedural catalog: 1000 compact variants, unique deterministic layouts, bounded connected map",()=>{
+ const variants=Object.fromEntries(Array.from({length:1000},(_,i)=>["test_"+i,{profileId:"base",name:"Test "+i}]));
+ const profile={...somniaBiomes.a004,requires:[]};
+ const catalog=resolvedBiomes("test.world",{base:profile},variants);
+ assert.equal(Object.keys(catalog).length,1001);assert.ok(JSON.stringify(variants).length<85000);
+ assert.equal(biomeProfile("unrelated",undefined,"a004"),undefined);
+ assert.throws(()=>validateBiomeCatalog({bad:{...profile,cacheItems:["ITEM201"]}}),/BIOME_CACHE/);
+ assert.throws(()=>resolvedBiomes("test.world",{base:profile},{bad:{profileId:"absent",name:"Bad"}}),/BIOME_VARIANT/);
+ const distinct=new Set<string>();
+ for(let i=0;i<1000;i++){
+  const run=createBiomeRun(catalog["test_"+i],biomeSeed("isolated",i+1,"test_"+i));validateBiomeRun(run);
+  const layout=biomeLayout(run);assert.deepEqual(layout,biomeLayout(structuredClone(run)));distinct.add(JSON.stringify(layout));
+  const visited=new Set([0]);while(visited.size<layout.length){const prior=visited.size;for(const x of [...visited])for(const e of layout[x].edges)visited.add(e.to);assert.ok(visited.size>prior);}
+  assert.equal(layout[0].creatures.length,0);assert.ok(JSON.stringify(run).length<8000);
+ }
+ assert.equal(distinct.size,1000);
+});
+Deno.test("A004 preview is deterministic, cost/time and core ledger, no reset on reentry",()=>{
+ const s=setup(),before=JSON.stringify(s),ops:SomniaOperation[]=[{kind:"openRift",id:"rift_a004",template:"a004",ratio:4},{kind:"enterRift",id:"rift_a004"}];
+ const e=event("bio1","D12 14:06:29.382",ops),a=resolveSomniaPlan(pack,s,e);
+ assert.deepEqual(a,resolveSomniaPlan(pack,s,e));assert.equal(JSON.stringify(s),before);assert.equal(a.receipt[0].mpSpent,72);assert.equal(a.player.resources.rift_cores,1);
+ let state={...s,player:a.player,gameClock:e.time};validateSomniaState(pack,state);
+ const b=state.player.somnia!.rifts.rift_a004.biome!,edge=biomeLayout(b)[0].edges[0];
+ const moved=resolveSomniaPlan(pack,state,event("bio2","D12 14:07:29.382",[{kind:"biomeMove",to:edge.to,clearRouteConfirmed:true}]));
+ state={...state,player:moved.player,gameClock:"D12 14:07:29.382"};const target=biomeLayout(b)[edge.to].creatures[0].id;assert.equal(biomeView(state.player.somnia!.rifts.rift_a004.biome!).creatures[0].id,target);
+ const attack=event("bio3","D12 14:08:29.382",[{kind:"volley",target:"biome",targetId:target,charge:1,streams:1,clearLineConfirmed:true,distanceMeters:10},{kind:"biomeClaim",targetId:target}]);
+ const kill=resolveSomniaPlan(pack,state,attack);state={...state,player:kill.player,gameClock:attack.time};validateSomniaState(pack,state);
+ assert.throws(()=>resolveSomniaPlan(pack,state,event("duplicate","D12 14:09:29.382",[{kind:"biomeClaim",targetId:target}])),/BIOME_CLAIM_UNAVAILABLE/);
+ const re=resolveSomniaPlan(pack,state,event("reentry","D12 14:09:29.382",[{kind:"exitRift",id:"rift_a004"},{kind:"enterRift",id:"rift_a004"}]));
+ assert.equal(re.player.somnia!.rifts.rift_a004.biome!.claimed.length,1);assert.equal(re.player.somnia!.rifts.rift_a004.biome!.room,edge.to);
+ const closed=resolveSomniaPlan(pack,{...state,player:re.player,gameClock:"D12 14:09:29.382"},event("close","D12 14:10:29.382",[{kind:"exitRift",id:"rift_a004"},{kind:"closeRift",id:"rift_a004"}]));
+ assert.equal(closed.player.resources.rift_cores,0);assert.equal(closed.receipt[1].detail.completed,false);
+});
+Deno.test("Finite resource and chest ledger, no duplicate drops, completed only after exploration and combat",()=>{
+ const r=createBiomeRun(somniaBiomes.a004,456),layout=biomeLayout(r);
+ const n=layout[0].nodes[0];assert.throws(()=>biomeHarvest(r,n.id,n.stock+1,100),/BIOME_HARVEST/);
+ const harvested=biomeHarvest(r,n.id,n.stock,100);assert.equal(harvested.quantity,n.stock);assert.throws(()=>biomeHarvest(r,n.id,1,100),/BIOME_HARVEST/);
+ const visit=(room:number,parent=-1)=>{for(const m of layout[room].creatures){biomeTarget(r,m.id);biomeKill(r,m.id);biomeClaim(r,m.id);assert.throws(()=>biomeClaim(r,m.id),/BIOME_CLAIM/);}if(layout[room].cache){biomeOpenCache(r);assert.throws(()=>biomeOpenCache(r),/BIOME_CACHE/);}for(const e of layout[room].edges)if(e.to!==parent){biomeMove(r,e.to);visit(e.to,room);biomeMove(r,room);}};
+ assert.equal(biomeCompleted(r),false);visit(0);assert.equal(biomeCompleted(r),true);validateBiomeRun(r);
+});

@@ -1,5 +1,6 @@
 /** Somnia's source-attested loadout and forward-only instance ledger.
  * Legacy imported totals are untouched until a new explicit action. */
+import {validateBiomeRun,type BiomeRun} from "./biome_catalog.ts";
 import type {LabPack} from "./engine.ts";
 import type {LabSession} from "./session.ts";
 export const isSomnia=(p:LabPack)=>p.projectId==="somnia_orario_current"&&p.worldId==="danmachi.somnia";
@@ -27,10 +28,10 @@ export const gear:Record<string,Gear>={
  ITEM212:{slots:["left","right"],stats:{STR:62,DEX:62},twoHanded:true}
 };
 export const initialEquipment:Record<SomniaSlot,string|null>=Object.fromEntries(slots.map((s,i)=>[s,"ITEM"+(137+i)])) as Record<SomniaSlot,string>;
-export type SomniaRift={template:"grove"|"goliath";ratio:1|2|3|4;defeated:boolean;collected:boolean;encounter:number};
+export type SomniaRift={template:string;biome?:BiomeRun;ratio:1|2|3|4;defeated:boolean;collected:boolean;encounter:number};
 export type SomniaState={
  schema:"SOMNIA_FORWARD_V1";equipment:Record<SomniaSlot,string|null>;
- rifts:Record<string,SomniaRift>;activeRift:string|null;nextEncounter:number;
+ rifts:Record<string,SomniaRift>;activeRift:string|null;nextEncounter:number;nextBiome?:number;completedBiomes?:string[];
  parallelRemainderMs:number;hpFactor:number;barrier:{max:number;current:number}|null;barrierRemainderMs:number;
 };
 const finite=(x:unknown):x is number=>typeof x==="number"&&Number.isFinite(x);
@@ -63,6 +64,8 @@ export function validateSomniaState(p:LabPack,s:LabSession){
  const state=s.player.somnia;if(state===undefined)return;
  if(!isSomnia(p)||state.schema!=="SOMNIA_FORWARD_V1"||!state.rifts||typeof state.rifts!=="object"||Array.isArray(state.rifts)||
   Object.keys(state.rifts).length>3||Object.keys(state.rifts).length!==s.player.resources.rift_cores||
+  (state.completedBiomes!==undefined&&(!Array.isArray(state.completedBiomes)||state.completedBiomes.length>1024||new Set(state.completedBiomes).size!==state.completedBiomes.length||state.completedBiomes.some(x=>typeof x!=="string"||!/^([A-Za-z][A-Za-z0-9_.-]{0,63})$/.test(x))))||
+  (state.nextBiome!==undefined&&(!Number.isSafeInteger(state.nextBiome)||state.nextBiome<0||state.nextBiome>1e9))||
   !Number.isSafeInteger(state.nextEncounter)||state.nextEncounter<0||state.nextEncounter>1e9||
   !finite(state.parallelRemainderMs)||state.parallelRemainderMs<0||state.parallelRemainderMs>=60000||
   !finite(state.hpFactor)||state.hpFactor<1||state.hpFactor>10||
@@ -72,8 +75,11 @@ export function validateSomniaState(p:LabPack,s:LabSession){
   !["STR","DEX","VIT","INT","WIS","LUK","level"].every(k=>finite(s.player.stats[k])&&s.player.stats[k]>=0)||
   (state.activeRift!==null&&(!safeId(state.activeRift)||!Object.hasOwn(state.rifts,state.activeRift))))throw Error("SOMNIA_STATE_INVALID");
  checkSomniaEquipment(state.equipment,s.player.inventory);
- for(const [id,r] of Object.entries(state.rifts))if(!safeId(id)||!["grove","goliath"].includes(r.template)||![1,2,3,4].includes(r.ratio)||
+ for(const [id,r] of Object.entries(state.rifts))if(!safeId(id)||!(r.template==="grove"||r.template==="goliath"||(/^([A-Za-z][A-Za-z0-9_.-]{0,63})$/.test(r.template)&&!!r.biome))||![1,2,3,4].includes(r.ratio)||
   !Number.isSafeInteger(r.encounter)||r.encounter<0||r.encounter>state.nextEncounter||typeof r.defeated!=="boolean"||typeof r.collected!=="boolean"||(r.collected&&!r.defeated)||(r.template==="grove"&&(r.defeated||r.collected)))throw Error("SOMNIA_RIFT_STATE");
+ for(const r of Object.values(state.rifts)){
+  if(r.biome){if(r.template==="grove"||r.template==="goliath"||r.defeated||r.collected||r.encounter!==0)throw Error("SOMNIA_BIOME_STATE");validateBiomeRun(r.biome);}
+ }
 }
 export function somniaLimits(p:LabPack,s:LabSession){
  const st=s.player.somnia;if(!st||!isSomnia(p))return {hp:p.resources.hp?.max??0,mp:p.resources.mp?.max??0};

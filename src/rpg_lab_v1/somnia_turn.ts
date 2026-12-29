@@ -1,3 +1,4 @@
+import {biomeProfile,biomeSeed,createBiomeRun,biomeView,biomeMove,biomeTarget,biomeKill,biomeClaim,biomeHarvest,biomeOpenCache,biomeCompleted} from "./biome_catalog.ts";
 /** Source-backed forward actions for the Somnia campaign, never mutate inputs.
  * No inferred historical stock, arbitrary hit probabilities or generated items. */
 import type {LabPack} from "./engine.ts";
@@ -5,9 +6,10 @@ import type {LabSession} from "./session.ts";
 import {elapsedLabMs} from "./game_clock.ts";
 import {isSomnia,initialSomniaState,gearTotals,checkSomniaEquipment,somniaLimits,somniaRegenPerSecond,slots,gear,type SomniaSlot,type SomniaState} from "./somnia_state.ts";
 export type SomniaOperation=
- {kind:"openRift";id:string;template:"grove"|"goliath";ratio:1|2|3|4}|
+ {kind:"openRift";id:string;template:string;ratio:1|2|3|4}|
  {kind:"enterRift"|"exitRift"|"closeRift"|"collect";id:string}|
- {kind:"volley";charge:number;streams:1|2|3;target:"practice"|"goliath";clearLineConfirmed?:true;distanceMeters?:number}|
+ {kind:"volley";charge:number;streams:1|2|3;target:"practice"|"goliath"|"biome";targetId?:string;clearLineConfirmed?:true;distanceMeters?:number}|
+ {kind:"biomeMove";to:number;clearRouteConfirmed:true}|{kind:"biomeClaim";targetId:string}|{kind:"biomeHarvest";nodeId:string;count:number;toolId?:string}|{kind:"biomeCache"}|{kind:"biomeSurvey"}|
  {kind:"craft";recipe:"training_set_25"|"training_set_8";count:number}|
  {kind:"equip";equipment:Record<SomniaSlot,string|null>}|
  {kind:"meditate"|"wait";seconds:number}|{kind:"rest";seconds:number;safeConfirmed:true}|
@@ -69,6 +71,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
  const advance=(physicalSeconds:number,externalSeconds=physicalSeconds/ratio(),meditate=false)=>{
   require(num(physicalSeconds,0,7*86400*4)&&num(externalSeconds,0,7*86400),"DURATION");
   used+=externalSeconds*1000;require(used<=(elapsed!)+.500001,"TIME_INSUFFICIENT");
+  for(const r of Object.values(st.rifts))if(r.biome)r.biome.elapsedMs+=Math.round(externalSeconds*r.ratio*1000);
   let upkeep=Object.values(st.rifts).reduce((n,r)=>n+(r.ratio-1)*.5/60,0)*externalSeconds;
   if(st.barrier){
    upkeep+=(has("ITEM145")?11.25:15)*physicalSeconds;
@@ -87,6 +90,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
   p.resources.mp=bounded(p.resources.mp+regen-upkeep,0,cap().mp);spent+=upkeep;
  };
  const getRift=(id:string)=>{require(typeof id==="string"&&Object.hasOwn(st.rifts,id),"RIFT_UNKNOWN");return st.rifts[id];};
+ const currentBiome=()=>{require(st.activeRift!==null,"BIOME_NOT_INSIDE");const r=getRift(st.activeRift!);require(r.biome!==undefined,"BIOME_NOT_ACTIVE");return r.biome!;};
  const gain=(id:string,x:number)=>somniaSkillGain(p,id,x);
  const add=(id:string,n:number)=>{const v=(p.inventory[id]??0)+n;require(whole(v,0,1e12),"INVENTORY:"+id);p.inventory[id]=v;};
  for(const op of plan!){
@@ -94,31 +98,38 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
   let detail:Record<string,unknown>={},start=used,beforeSpent=spent,physical=0;
   switch(op.kind){
    case "openRift":{
+    const profile=biomeProfile(pack.worldId,pack.biomeCatalog,op.template,pack.biomeVariants);
     require(!st.activeRift&&typeof op.id==="string"&&/^rift_[A-Za-z0-9_]{1,48}$/.test(op.id)&&!Object.hasOwn(st.rifts,op.id)&&
-     ["grove","goliath"].includes(op.template)&&[1,2,3,4].includes(op.ratio),"RIFT_OPEN_INVALID");
+     (["grove","goliath"].includes(op.template)||!!profile)&&[1,2,3,4].includes(op.ratio),"RIFT_OPEN_INVALID");
     const l=p.stats.SK007_level;
     require(whole(l,25,100)&&Object.keys(st.rifts).length<3&&p.resources.rift_cores<3,"RIFT_CORE_LIMIT");
     // 05: E925 ordinary 10 MP; E970 387 at Lv42, 4:1, 65-level copy.
     const mp=op.template==="grove"?(op.ratio===1?10:Math.ceil(10*Math.max(.5,1-.005*(l-1)))*op.ratio):
      Math.ceil(Math.ceil(150*Math.max(.5,1-.005*(l-1)))*op.ratio*.8055);
-    pay(mp);physical=10/(1+.05*(l-1));advance(physical,physical);
+    const biomeMp=profile?Math.ceil(profile.baseMana*Math.max(.5,1-.005*(l-1)))*op.ratio:mp;
+    if(profile){require(l>=profile.minSkill,"BIOME_SKILL_GATE");require((profile.requires??[]).every(k=>(st.completedBiomes??["a001","a002","a003"]).includes(k)),"BIOME_PREREQUISITES");}
+    pay(biomeMp);physical=10/(1+.05*(l-1));advance(physical,physical);
     const encounter=op.template==="goliath"?++st.nextEncounter:0;
     st.rifts[op.id]={template:op.template,ratio:op.ratio,defeated:false,collected:false,encounter};
-    p.resources.rift_cores++;gain("SK007",6.5);detail={id:op.id,ratio:op.ratio,encounter};break;
+    if(profile){const seq=(st.nextBiome??0)+1;st.nextBiome=seq;st.rifts[op.id].biome=createBiomeRun(profile,biomeSeed(pack.projectId+"|"+session.sessionId,seq,op.template));}
+    p.resources.rift_cores++;gain("SK007",6.5);detail={id:op.id,ratio:op.ratio,encounter,...(profile?{biome:profile.name}: {})};break;
    }
    case "enterRift":{
-    getRift(op.id);require(!st.activeRift,"RIFT_ALREADY_INSIDE");physical=10;advance(10,10);st.activeRift=op.id;detail={id:op.id};break;
+    getRift(op.id);require(!st.activeRift,"RIFT_ALREADY_INSIDE");physical=10;advance(10,10);st.activeRift=op.id;const biome=getRift(op.id).biome;detail={id:op.id,...(biome?{view:biomeView(biome)}:{})};break;
    }
    case "exitRift":{
     getRift(op.id);require(st.activeRift===op.id,"RIFT_NOT_INSIDE");physical=10;advance(10,10);st.activeRift=null;detail={id:op.id};break;
    }
    case "closeRift":{
     const r=getRift(op.id);require(st.activeRift!==op.id,"RIFT_EXIT_FIRST");physical=5;advance(5,5);
-    delete st.rifts[op.id];p.resources.rift_cores--;detail={id:op.id,uncollectedLootLost:r.defeated&&!r.collected};break;
+    const completed=!!r.biome&&biomeCompleted(r.biome);
+    const firstCompletion=completed&&!(st.completedBiomes??["a001","a002","a003"]).includes(r.template);
+    if(firstCompletion)st.completedBiomes=[...(st.completedBiomes??["a001","a002","a003"]),r.template];
+    delete st.rifts[op.id];p.resources.rift_cores--;detail={id:op.id,uncollectedLootLost:r.defeated&&!r.collected,...(r.biome?{completed,firstCompletion}: {})};break;
    }
    case "volley":{
     const l=p.resources.SK021_level,pl=p.resources.SK014_level;
-    require(whole(l,1,100)&&whole(pl,1,100)&&whole(op.streams,1,3)&&["practice","goliath"].includes(op.target),"VOLLEY_INVALID");
+    require(whole(l,1,100)&&whole(pl,1,100)&&whole(op.streams,1,3)&&["practice","goliath","biome"].includes(op.target),"VOLLEY_INVALID");
     const tier=l>=100?4:l>=75?3:l>=50?2:l>=25?1:0;
     const maxStreams=pl>=25?3:pl>=10?2:1;
     const maxQ=Math.min(10,[2,4,6,8,10][tier]+(has("ITEM144")?2:0),1+Math.floor(p.stats.WIS/10));
@@ -148,6 +159,17 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
      detail={target:"goliath",rawPerArrow:raw,damagePerHit:impact,hitCount:Math.ceil(240000/impact),unusedArrows:n*op.streams-Math.ceil(240000/impact),
       hpRemoved:240000,xpNominal:5905,xpBefore:oldXp,xpAfter:p.stats.xp,levelBefore:oldLv,levelAfter:p.stats.level,lootPending:true};
     }
+    if(op.target==="biome"){
+     require(op.clearLineConfirmed===true&&num(op.distanceMeters,0,[16,25,35,45,60][tier])&&typeof op.targetId==="string","COMBAT_REQUIRES_CONFIRMED_LINE");
+     const b=currentBiome(),target=biomeTarget(b,op.targetId!);
+     const k=1+.05*(l-1)+.001*(l-1)**2,raw=3*p.stats.INT*k*op.charge**.75*(has("ITEM137")?1.3:has("ITEM201")?2:1)*1.2;
+     const xs=[1,25,50,75,100],ys=[.25,.35,.45,.60,.75];
+     const pierce=tier===4?ys[4]:ys[tier]+(ys[tier+1]-ys[tier])*(l-xs[tier])/(xs[tier+1]-xs[tier]);
+     impact=Math.max(0,raw-target.res*(1-pierce));
+     require(impact*n*op.streams>=target.hp,"COMBAT_REQUIRES_ADJUDICATION");
+     advance(1);physical+=1;biomeKill(b,op.targetId!);charGain(p,target.xp);
+     detail={target:op.targetId,damagePerHit:impact,hitCount:Math.ceil(target.hp/impact),unusedArrows:n*op.streams-Math.ceil(target.hp/impact),hpRemoved:target.hp,xpNominal:target.xp,lootPending:true};
+    }
     const gainXp=op.streams===1?6.5:13;gain("SK021",gainXp*op.streams);
     if(op.streams>1){st.parallelRemainderMs+=1000*(main/efficiency);const minutes=Math.floor(st.parallelRemainderMs/60000);
      st.parallelRemainderMs-=minutes*60000;gain("SK014",5*minutes);}
@@ -157,6 +179,18 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     const r=getRift(op.id);require(st.activeRift===op.id&&r.template==="goliath"&&r.defeated&&!r.collected,"LOOT_NOT_AVAILABLE");
     physical=5;advance(physical);require(p.stats.LUK===10,"LOOT_LUCK_CALIBRATION_REQUIRED");const loot=somniaGoliathLoot(session.sessionId,r.encounter);
     for(const [id,n] of Object.entries(loot.drops))add(id,n);r.collected=true;detail=loot;break;
+   }
+   case "biomeSurvey":{const b=currentBiome();physical=5;advance(physical);detail={view:biomeView(b)};break;}
+   case "biomeMove":{const b=currentBiome();require(op.clearRouteConfirmed===true&&whole(op.to,0,11),"BIOME_ROUTE_CONFIRMATION");const meters=biomeMove(b,op.to);physical=meters/5;advance(physical);detail={meters,view:biomeView(b)};break;}
+   case "biomeClaim":{const b=currentBiome();const loot=biomeClaim(b,op.targetId);physical=5;advance(physical);add(loot.item,loot.quantity);detail=loot;break;}
+   case "biomeCache":{const b=currentBiome();const loot=biomeOpenCache(b);physical=10;advance(physical);add(loot.item,loot.quantity);detail=loot;break;}
+   case "biomeHarvest":{
+    const b=currentBiome();const tools:Record<string,{power:number;speed:number}>={ITEM102:{power:35,speed:1.25},ITEM118:{power:50,speed:1.70*1.26}};
+    const tool=op.toolId&&Object.hasOwn(tools,op.toolId)&&(p.inventory[op.toolId]??0)>0?tools[op.toolId]:null;
+    require(op.toolId===undefined||!!tool,"BIOME_TOOL_NOT_OWNED");
+    const harvest=biomeHarvest(b,op.nodeId,op.count,tool?.power??0);
+    // Actual portable equipment and finite physical stock, never automatic mass mining.
+    physical=harvest.seconds/(tool?.speed??1);advance(physical);add(harvest.item,harvest.quantity);detail={...harvest,physicalSeconds:physical};break;
    }
    case "craft":{
     require(["training_set_25","training_set_8"].includes(op.recipe)&&whole(op.count,1,20)&&whole(p.stats.SK039_level,1,100),"CRAFT_RECIPE");
