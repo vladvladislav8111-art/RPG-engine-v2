@@ -148,3 +148,35 @@ Deno.test("Somnia authoritative prepare, confirm and reopen using isolated Docs;
   assert.equal(fake.writes,before+1);
  }finally{config.rpgLabAutonomous=old;}
 });
+Deno.test("Somnia autonomous turn creates graded, role-specific cases only for informed actors",async()=>{
+ const {planAutonomousTurn}=await import("../src/rpg_lab_v1/autonomous_turn.ts");
+ const {applyConfirmedLabEvent}=await import("../src/rpg_lab_v1/events.ts");
+ const s=setup();const policyPack:LabPack={...pack,autonomyRules:{profilePolicy:"profile_v1"}};
+ s.worldEvidence={
+  eq:{factId:"eq",sourceRef:"e1",statement:"Необычное снаряжение и магия",scope:"Private test",kind:"observed",level:"established",significance:"transformative",observedBy:["NPC-FINN","NPC-HEPHAESTUS"]},
+  rift:{factId:"rift",sourceRef:"e2",statement:"Разлом и Подземелье",scope:"Private test",kind:"observed",level:"established",significance:"transformative",observedBy:["NPC-FINN"]}};
+ for(const f of Object.values(s.worldEvidence))for(const id of f.observedBy)s.npcs[id].memories.push({sourceRef:f.sourceRef,summary:f.statement,
+  perceivedFact:f.statement,learnedAt:"D12 14:06",knownBy:[id],channel:"seen",confidence:"certain",privacy:"private"});
+ const original=JSON.stringify(s);
+ const event={sourceRef:"test_world",time:"D12 14:20",summary:"Independent source-bound assessment",kind:"world_action",knownBy:[],gmConfirmed:true as const};
+ const planned=planAutonomousTurn(policyPack,s,event,new Set(),undefined,false,true);
+ assert.equal(JSON.stringify(s),original);assert.equal(planned.receipt.reactionIds.length,2);
+ assert.equal(planned.receipt.relays.length,0);
+ const projects=planned.event.worldProjectChanges??[];
+ assert.equal(projects.length,2);assert.equal(projects.find(x=>x.record.ownerNpcId==="NPC-FINN")?.record.nextReviewMinute,18150);
+ assert.equal(projects.find(x=>x.record.ownerNpcId==="NPC-HEPHAESTUS")?.record.nextReviewMinute,18170);
+ assert.ok(!projects.some(x=>x.record.ownerNpcId==="NPC-OURANOS"));
+ const candidate=applyConfirmedLabEvent(s,policyPack,planned.event);
+ assert.equal(Object.keys(candidate.worldProjects??{}).length,2);
+ assert.ok(!candidate.npcs["NPC-OURANOS"].decisions);
+});
+Deno.test("Somnia actor goals are real motives, not GM constraints; settings and memory stay separate",()=>{
+ const p={...pack,npcProfiles:{...pack.npcProfiles,
+  "NPC-AIZ":{...npc("Aiz"),goals:["Future canon must not be assumed"]},
+  "NPC-DEMETER":{...npc("Demeter"),goals:["Do not assume future events"]},
+  "NPC-OC-002":{...npc("Maren"),goals:["Not an adventurer"]}}};
+ assert.ok(somniaIdentity(p,"NPC-AIZ").goals.includes("стать сильнее"));
+ assert.ok(somniaIdentity(p,"NPC-DEMETER").goals[0].includes("урожае"));
+ assert.ok(somniaIdentity(p,"NPC-OC-002").goals[0].includes("арендаторами"));
+ assert.deepEqual(somniaIdentity(p,"NPC-AIZ").knownFacts,[]);
+});

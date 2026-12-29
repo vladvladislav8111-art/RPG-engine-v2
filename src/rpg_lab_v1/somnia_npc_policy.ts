@@ -30,6 +30,48 @@ const roles:Record<string,Role>={
  "NPC-GANESHA":{faction:"Семья Ганеши",goal:"Поддерживать общественный порядок и беречь жителей Орарио.",terms:threat,action:"Оценить последствия для общественного порядка",outcome:"Ганеша выделяет вопросы безопасности жителей, не объявляя непроверенные слухи чрезвычайной ситуацией.",stance:"defer"},
  "NPC-SHAKTI":{faction:"Семья Ганеши",goal:"Защищать население, обеспечивать порядок и безопасность подчинённых.",terms:threat,action:"Определить требования безопасности",outcome:"Шакти отделяет реальный риск от сообщений и составляет вопросы для проверки; не начинает неподтверждённое преследование.",stance:"defer"}
 };
+// Imported fallback profiles whose source descriptions are authoritative
+// but whose "goals" field was accidentally populated with a GM limitation.
+const sourceGoals:Record<string,string[]>={
+ "NPC-BELL":["Стать героем, развиваться как авантюрист и помогать людям."],
+ "NPC-FILVIS":["Сохранять самостоятельность и личные границы, справляться с пережитой травмой и обязательствами."],
+ "NPC-HARUHIME":["Обрести достоинство и свободу, сохранить свои мечты и человечность."],
+ "NPC-LILI":["Обрести безопасность и свободу, не позволять использовать себя, сохранять самостоятельность."],
+ "NPC-NARVI":["Участвовать в экспедициях и сохранять безопасность товарищей."],
+ "NPC-ELFY":["Развивать магию, поддерживать товарищей семьи и собственные занятия."],
+ "NPC-CRUZ":["Выполнять задачи отряда Рауля и заботиться о безопасности группы."],
+ "NPC-CHANDRA":["Сохранять самостоятельность и действовать практично в условиях Семьи Сомы."],
+ "NPC-ROYMANN":["Сохранять положение в Гильдии и административный контроль."],
+ "NPC-BORS":["Сохранять порядок и прибыль Ривиры, вести подземную торговлю."],
+ "NPC-LUVIS":["Развиваться как авантюрист, отстаивать достоинство и добиваться внимания Эйны."],
+ "NPC-DORMUL":["Выполнять задания авантюриста, развивать силу и добиваться внимания Эйны."],
+ "NPC-ALFRIK":["Поддерживать слаженность братьев и выполнять поручения Фреи."],
+ "NPC-GOIBNIU":["Поддерживать мастерскую, качество изделий и удовлетворять обоснованные запросы клиентов."],
+ "NPC-LULUNE":["Выполнять задания семьи, составлять карты, заботиться о собственной выгоде и безопасности."],
+ "NPC-FALGAR":["Выполнять задачи Семьи Гермеса и поддерживать безопасность товарищей."],
+ "NPC-AMID":["Лечить пациентов, защищать их жизнь и работать профессионально."],
+ "NPC-LENA":["Самостоятельно развиваться как амазонка, поддерживать Айшу и отстаивать собственные желания."],
+ "NPC-SAMIRA":["Сохранять свои позиции в Семье Иштар и выполнять боевые обязанности."],
+ "NPC-TAMMUZ":["Выполнять собственные обязанности и учитывать зависимость от Иштар."],
+ "NPC-HASHANA":["Выполнять обязанности авантюриста Семьи Ганеши."],
+ "NPC-NJORD":["Поддерживать рыболовство и морские промыслы, интересы своей семьи."],
+ "NPC-DEMETER":["Заботиться о земле, урожае, снабжении и благополучии своей семьи."],
+ "NPC-GRAN":["Преследовать интересы своей семьи в пределах подтверждённых поручений."],
+ "NPC-VALLETTA":["Преследовать собственные интересы и личные счёты."],
+ "NPC-REVISS":["Сохранять собственную силу и действовать исходя из личных интересов."],
+ "NPC-THANATOS":["Действовать исходя из собственных интересов и отношения к жизни и смерти."],
+ "NPC-BARCA":["Сохранять собственные интересы, связанные с наследием Дедала."],
+ "NPC-MARIE":["Беречь собственную безопасность и искать доброжелательное общение."],
+ "NPC-ASTREA":["Следовать справедливости и защищать право людей на собственный выбор."],
+ "NPC-ZEUS":["Интересоваться судьбами героев и сохранять собственную свободу действий."],
+ "NPC-HERA":["Сохранять достоинство и собственные интересы, связанные с прошлым великой семьи."],
+ "NPC-ARES":["Преследовать военные и политические интересы Ракии."],
+ "NPC-OC-001":["Поддерживать порядок и безопасность прохода через городские ворота."],
+ "NPC-OC-002":["Сохранять порядок и тишину в доме, надёжные отношения с арендаторами и своевременную оплату."],
+ "NPC-OC-003":["Развиваться в швейном ремесле и изучать красивые необычные вещи."],
+ "NPC-OC-004":["Вести работу приёмной Гильдии, следить за порядком и безопасными исключениями."],
+ "NPC-OC-005":["Развивать ремесло, выполнять реальные заказы и обеспечивать качество и разумную стоимость."],
+};
 let canonCast:Record<string,LabNpc>|undefined;
 export function somniaHasDedicatedRole(pack:LabPack,id:string){return isSomnia(pack)&&Object.hasOwn(roles,id);}
 export function somniaIdentity(pack:LabPack,id:string):LabNpc{
@@ -39,10 +81,11 @@ export function somniaIdentity(pack:LabPack,id:string):LabNpc{
  canonCast??=buildDanmachiCanonCast();
  const aliases:Record<string,string>={"NPC-AIZ":"npc.ais","NPC-NAAZA":"npc.nahza","NPC-IKELOS":"npc.ikeros","NPC-RAY":"npc.rei"};
  const matched=canonCast[aliases[id]??id.toLowerCase().replace(/^npc-/,"npc.")];
- const enriched=matched?{...base,
+ const enriched=matched?{...base,goals:matched.goals,
   voice:base.voice??matched.voice,habitualLogic:base.habitualLogic??matched.habitualLogic,
   deepCore:base.deepCore??matched.deepCore,responsePatterns:base.responsePatterns??matched.responsePatterns}:base;
- return r?{...enriched,goals:[r.goal],faction:r.faction}:enriched;
+ if(r)return {...enriched,goals:[r.goal],faction:r.faction};
+ return Object.hasOwn(sourceGoals,id)?{...enriched,goals:[...sourceGoals[id]]}:enriched;
 }
 export function somniaAssessment(pack:LabPack,session:LabSession,id:string,facts:LabWorldEvidence[],memories:LabMemory[],to:number){
  const r=roles[id],state=session.npcs[id];if(!isSomnia(pack)||!r||!state)return null;
