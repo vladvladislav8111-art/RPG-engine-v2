@@ -131,8 +131,11 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
       throw Error("LAB_PREVIEW_REQUEST_INVALID");
     if(t.expectedRevision!==loaded.sessionRevision||t.expectedPackRevision!==loaded.packRevision)
       throw Error("LAB_REVISION_CONFLICT");
-    turnPreview=await previewTurn(spec.projectId,spec.sessionId,loaded.sessionRevision,loaded.packRevision,
+    // The World V3 validator rejects undefined, which is not a JSON value.
+    // Normalize the trusted reducer receipt exactly as at its HTTP boundary.
+    const preview=await previewTurn(spec.projectId,spec.sessionId,loaded.sessionRevision,loaded.packRevision,
       t.event as import("./turn_guard.ts").LabTurnWithPlan);
+    turnPreview=JSON.parse(JSON.stringify(preview));
    }
    const memoryReq=spec as LabMemoryViewRequest;
    let view=reviewLabSessionMemory(loaded.pack,loaded.session,memoryReq);

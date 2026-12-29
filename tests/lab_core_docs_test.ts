@@ -136,6 +136,20 @@ Deno.test("300 actual RPG Lab semantic turns with persisted archive and no KV",a
   assert.ok("prepared" in trial&&trial.prepared);
   assert.deepEqual(trial.resourceChanges,[{id:"fuel",before:1000,after:998}]);
   assert.equal(trial.revision,1);
+  // Exercise the same hydrated bridge payload consumed by the live dispatcher.
+  const {hydrateLabBridgeRequest}=await import("../src/rpg_lab_v1/bridge.ts");
+  const {dispatchWorldV3Batch}=await import("../src/world_sim_v3/runtime_facade.ts");
+  const hydrated=await hydrateLabBridgeRequest({expectedSaveId:"LAB-DOCS",jobs:[{
+   id:"preview",operation:"world_review",payload:{rpgLabSessionV1:{projectId:"alpha",sessionId:"main",
+    npcIds:[],prepareTurn:{expectedRevision:1,expectedPackRevision:1,event:draft.event}}}
+  }]},async()=>({pack,revision:1}),undefined,async()=>({pack,packRevision:1,session,sessionRevision:1}),
+  async(projectId,sessionId,expectedRevision,expectedPackRevision,event)=>withLabDocsScope(()=>
+   commitLabCampaignEventInKv(db,{projectId,sessionId,expectedRevision,expectedPackRevision,event},undefined,true)));
+  const dispatched=dispatchWorldV3Batch(hydrated,"LAB-DOCS");
+  assert.equal(dispatched.results[0].result.ok,true);
+  const preview=dispatched.results[0].result as {ok:true;value:{turnPreview:{prepared:boolean;resourceChanges:unknown}}};
+  assert.equal(preview.value.turnPreview.prepared,true);
+  assert.deepEqual(preview.value.turnPreview.resourceChanges,trial.resourceChanges);
   await assert.rejects(commitLabCampaignEventInKv(db,{...draft,expectedRevision:2},undefined,true),/REVISION_CONFLICT/);
   assert.equal(f.writes,before);
   for(let i=1;i<=300;i++){
