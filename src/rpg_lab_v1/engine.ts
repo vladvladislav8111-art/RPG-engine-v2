@@ -1,3 +1,4 @@
+import {resolvedBiomes,type BiomeCatalog,type BiomeVariants} from "./biome_catalog.ts";
 import {validateLabContinuousRules,type LabContinuousRule} from "./continuous_process.ts";
 import {validateLabActionRules,type LabActionRule} from "./mechanical_actions.ts";
 import {validateAutonomyRules,type LabAutonomyRules} from "./autonomous_turn.ts";
@@ -49,6 +50,7 @@ export type LabPack={
  autonomyRules?:LabAutonomyRules;
  actionRules?:Record<string,LabActionRule>;
  continuousRules?:Record<string,LabContinuousRule>;
+ biomeCatalog?:BiomeCatalog;biomeVariants?:BiomeVariants;
  progression:{xpThresholdFormula?:string;thresholds?:number[]};
 };
 export type LabJob={id:string;kind:string;args:Record<string,unknown>};
@@ -82,6 +84,7 @@ const plain=(n:number)=>Math.round(n*1e6)/1e6;
 export function validateLabPack(pack:LabPack):LabPack{
  if(!safeObj(pack)||pack.schema!=="RPG_LAB_PACK_V1")throw Error("LAB_PACK_SCHEMA");
  ident(pack.projectId);ident(pack.worldId);validateFormulaRegistry(pack.formulas);
+ if(pack.biomeCatalog!==undefined||pack.biomeVariants!==undefined)resolvedBiomes(pack.worldId,pack.biomeCatalog,pack.biomeVariants);
  // Full canonical NPC deep cores are persisted in the compressed world pack.
  // Allow their completed coverage without removing safety bounds on the world size.
  if(JSON.stringify(pack).length>280000)throw Error("LAB_PACK_TOO_LARGE");
@@ -457,4 +460,3 @@ export function evaluateLabPack(pack:LabPack,jobs:LabJob[],attachSavedState?:(jo
   sourceAttested:false,committed:false,legacySaveTouched:false,
   results,explanation:"Simulation proposals: separate world-specific authorization and commit are required."};
 }
-
