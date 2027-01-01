@@ -1,16 +1,18 @@
-import {biomeProfile,biomeSeed,createBiomeRun,biomeView,biomeMove,biomeTarget,biomeKill,biomeClaim,biomeHarvest,biomeOpenCache,biomeCompleted} from "./biome_catalog.ts";
+import {volleyValues,runRule} from "./rulebook.ts";
+import {generateBiome,resolvedBiomes,biomeProfile,biomeSeed,createBiomeRun,biomeView,biomeMove,biomeTarget,biomeKill,biomeClaim,biomeHarvest,biomeOpenCache,biomeCompleted} from "./biome_catalog.ts";
 /** Source-backed forward actions for the Somnia campaign, never mutate inputs.
  * No inferred historical stock, arbitrary hit probabilities or generated items. */
 import type {LabPack} from "./engine.ts";
 import type {LabSession} from "./session.ts";
 import {elapsedLabMs} from "./game_clock.ts";
-import {isSomnia,initialSomniaState,gearTotals,checkSomniaEquipment,somniaLimits,somniaRegenPerSecond,slots,gear,type SomniaSlot,type SomniaState} from "./somnia_state.ts";
+import {isSomnia,initialSomniaState,gearTotals,checkSomniaEquipment,somniaLimits,somniaRegenPerSecond,slots,equipmentCatalog,gearModifiers,type SomniaSlot,type SomniaState} from "./somnia_state.ts";
 export type SomniaOperation=
  {kind:"allocateLuck";points:number}|{kind:"restoreImportedPickaxes"}|
- {kind:"openRift";id:string;template:string;ratio:1|2|3|4}|
+ {kind:"openRift";id:string;template:string;ratio:number;procedural?:{family:string;level:number}}|
  {kind:"enterRift"|"exitRift"|"closeRift"|"collect";id:string}|
  {kind:"volley";charge:number;streams:1|2|3;target:"practice"|"goliath"|"biome";targetId?:string;clearLineConfirmed?:true;distanceMeters?:number;approach?:number[]}|
  {kind:"biomeMove";to:number;clearRouteConfirmed:true}|{kind:"biomeClaim";targetId:string}|{kind:"biomeHarvest";nodeId:string;count:number;toolId?:string}|{kind:"biomeCache"}|{kind:"biomeSurvey"}|
+ {kind:"practiceSkill";skillId:string;count:number;charge:number}|
  {kind:"craft";recipe:"training_set_25"|"training_set_8";count:number}|
  {kind:"equip";equipment:Record<SomniaSlot,string|null>}|
  {kind:"meditate"|"wait";seconds:number}|{kind:"rest";seconds:number;safeConfirmed:true}|
@@ -23,21 +25,31 @@ const whole=(n:unknown,lo:number,hi:number)=>num(n,lo,hi)&&Number.isSafeInteger(
 const require=(ok:unknown,reason:string)=>{if(!ok)throw Error("SOMNIA_"+reason);};
 const threshold=(l:number)=>50+10*(l-1)+5*(l-1)**2;
 const bounded=(n:number,lo:number,hi:number)=>Math.min(hi,Math.max(lo,n));
-export function somniaSkillGain(player:LabSession["player"],id:string,amount:number){
+export function somniaSkillGain(player:LabSession["player"],id:string,amount:number,pack?:LabPack){
+ const next=(level:number)=>{
+  const book=pack?.rulebook,key=book?.["somnia.progression."+id]?"somnia.progression."+id:"somnia.skill_progression";
+  const value=book?.[key]?runRule(book,key,{level}).outputs.threshold:threshold(level);
+  require(num(value,1,1e9),"SKILL_THRESHOLD");return value;
+ };
  const r=Object.hasOwn(player.resources,id+"_level")?player.resources:player.stats;
  let lv=r[id+"_level"],xp=r[id+"_xp"];
  require(whole(lv,1,100)&&num(xp,0,1e9)&&num(amount,0,1e9),"SKILL_STATE:"+id);
  xp+=amount;
- while(lv<100&&xp>=threshold(lv)){xp-=threshold(lv);lv++;}
+ while(lv<100&&xp>=next(lv)){xp-=next(lv);lv++;}
  r[id+"_level"]=lv;r[id+"_xp"]=lv===100?0:xp;
- if(r===player.stats)r[id+"_threshold"]=threshold(lv);
+ if(r===player.stats)r[id+"_threshold"]=next(lv);
 }
-function charGain(p:LabSession["player"],amount:number){
+function charGain(p:LabSession["player"],amount:number,pack:LabPack){
+ const cap=pack.somniaConfig?.characterCap??40;
  const st=p.stats;let lv=st.level,xp=st.xp;
- require(whole(lv,21,40)&&num(xp,0,1e9)&&num(st.free_stats,0,1e9),"CHARACTER_STATE");
+ require(whole(lv,21,cap)&&num(xp,0,1e9)&&num(st.free_stats,0,1e9),"CHARACTER_STATE");
  xp+=amount;
- const next=(l:number)=>100+25*(l-1)+5*(l-1)**2;
- while(lv<40&&xp>=next(lv)){xp-=next(lv);lv++;st.free_stats+=5;}
+ const progression=(level:number)=>{
+  const result=pack.rulebook?.["somnia.character_progression"]?runRule(pack.rulebook,"somnia.character_progression",{level}).outputs:{threshold:100+25*(level-1)+5*(level-1)**2,points:5};
+  require(num(result.threshold,1,1e9)&&whole(result.points,0,10000),"CHARACTER_PROGRESSION");return result;
+ };
+ const next=(level:number)=>progression(level).threshold;
+ while(lv<cap&&xp>=next(lv)){xp-=next(lv);lv++;st.free_stats+=progression(lv-1).points;}
  st.level=lv;st.xp_threshold=next(lv);st.xp=Math.min(next(lv),xp);
  // Gate040 already confirmed; no hidden unlock or duplicate XP.
 }
@@ -64,13 +76,14 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
  const copy=structuredClone(session),p=copy.player;
  const st:SomniaState=p.somnia??initialSomniaState(pack,session);p.somnia=st;
  const receipt:Receipt[]=[];let used=0,spent=0;
+ const gear=equipmentCatalog(pack);
  const ratio=()=>st.activeRift?st.rifts[st.activeRift].ratio:1;
  const has=(id:string)=>Object.values(st.equipment).includes(id);
  const cap=()=>somniaLimits(pack,copy);
  const pay=(mp:number)=>{require(num(mp,0,1e9)&&p.resources.mp+1e-8>=mp,"MP_INSUFFICIENT");p.resources.mp=Math.max(0,p.resources.mp-mp);spent+=mp;};
  /** Upkeep is charged per external second, regen per physical second. */
  const advance=(physicalSeconds:number,externalSeconds=physicalSeconds/ratio(),meditate=false)=>{
-  require(num(physicalSeconds,0,7*86400*4)&&num(externalSeconds,0,7*86400),"DURATION");
+  require(num(physicalSeconds,0,7*86400*(pack.somniaConfig?.maxRiftRatio??4))&&num(externalSeconds,0,7*86400),"DURATION");
   used+=externalSeconds*1000;require(used<=(elapsed!)+.500001,"TIME_INSUFFICIENT");
   for(const r of Object.values(st.rifts))if(r.biome)r.biome.elapsedMs+=Math.round(externalSeconds*r.ratio*1000);
   let upkeep=Object.values(st.rifts).reduce((n,r)=>n+(r.ratio-1)*.5/60,0)*externalSeconds;
@@ -81,7 +94,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
    st.barrier.current+=recovered;
    st.barrierRemainderMs+=externalSeconds*1000;
    const n=Math.floor(st.barrierRemainderMs/30000);st.barrierRemainderMs-=n*30000;
-   somniaSkillGain(p,"SK047",n*6.5);
+   somniaSkillGain(p,"SK047",n*6.5,pack);
    const l=p.stats.SK047_level;
    st.barrier.max=(2*p.stats.INT+p.stats.VIT)*(1+.05*(l-1)+.001*(l-1)**2);
   }
@@ -92,7 +105,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
  };
  const getRift=(id:string)=>{require(typeof id==="string"&&Object.hasOwn(st.rifts,id),"RIFT_UNKNOWN");return st.rifts[id];};
  const currentBiome=()=>{require(st.activeRift!==null,"BIOME_NOT_INSIDE");const r=getRift(st.activeRift!);require(r.biome!==undefined,"BIOME_NOT_ACTIVE");return r.biome!;};
- const gain=(id:string,x:number)=>somniaSkillGain(p,id,x);
+ const gain=(id:string,x:number)=>somniaSkillGain(p,id,x,pack);
  const add=(id:string,n:number)=>{const v=(p.inventory[id]??0)+n;require(whole(v,0,1e12),"INVENTORY:"+id);p.inventory[id]=v;};
  for(const op of plan!){
   require(op&&typeof op==="object"&&!Array.isArray(op),"ACTION");
@@ -106,11 +119,15 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
    }
    case "allocateLuck":{require(whole(op.points,1,100000)&&whole(p.stats.free_stats,op.points,1e9)&&num(p.stats.LUK,0,1e9-op.points),"STAT_POINTS");const before=p.stats.LUK;p.stats.LUK+=op.points;p.stats.free_stats-=op.points;detail={stat:"LUK",before,after:p.stats.LUK,points:op.points,free:p.stats.free_stats};break;}
    case "openRift":{
-    const profile=biomeProfile(pack.worldId,pack.biomeCatalog,op.template,pack.biomeVariants);
+    const seq=(st.nextBiome??0)+1;
+    const profileSeed=biomeSeed(pack.projectId+"|"+session.sessionId,seq,op.template);
+    require(!op.procedural||(!["grove","goliath"].includes(op.template)&&/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(op.template)),"BIOME_PROCEDURAL_ID");
+    const profile=op.procedural?generateBiome(resolvedBiomes(pack.worldId,pack.biomeCatalog,pack.biomeVariants),pack.biomeFamilies??{},op.procedural.family,op.procedural.level,profileSeed):
+     biomeProfile(pack.worldId,pack.biomeCatalog,op.template,pack.biomeVariants);
     require(!st.activeRift&&typeof op.id==="string"&&/^rift_[A-Za-z0-9_]{1,48}$/.test(op.id)&&!Object.hasOwn(st.rifts,op.id)&&
-     (["grove","goliath"].includes(op.template)||!!profile)&&[1,2,3,4].includes(op.ratio),"RIFT_OPEN_INVALID");
+     (["grove","goliath"].includes(op.template)||!!profile)&&whole(op.ratio,1,pack.somniaConfig?.maxRiftRatio??4),"RIFT_OPEN_INVALID");
     const l=p.stats.SK007_level;
-    require(whole(l,25,100)&&Object.keys(st.rifts).length<3&&p.resources.rift_cores<3,"RIFT_CORE_LIMIT");
+    require(whole(l,25,100)&&Object.keys(st.rifts).length<(pack.somniaConfig?.maxRiftCores??3)&&p.resources.rift_cores<(pack.somniaConfig?.maxRiftCores??3),"RIFT_CORE_LIMIT");
     // 05: E925 ordinary 10 MP; E970 387 at Lv42, 4:1, 65-level copy.
     const mp=op.template==="grove"?(op.ratio===1?10:Math.ceil(10*Math.max(.5,1-.005*(l-1)))*op.ratio):
      Math.ceil(Math.ceil(150*Math.max(.5,1-.005*(l-1)))*op.ratio*.8055);
@@ -119,7 +136,7 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     pay(biomeMp);physical=10/(1+.05*(l-1));advance(physical,physical);
     const encounter=op.template==="goliath"?++st.nextEncounter:0;
     st.rifts[op.id]={template:op.template,ratio:op.ratio,defeated:false,collected:false,encounter};
-    if(profile){const seq=(st.nextBiome??0)+1;st.nextBiome=seq;st.rifts[op.id].biome=createBiomeRun(profile,biomeSeed(pack.projectId+"|"+session.sessionId,seq,op.template));}
+    if(profile){st.nextBiome=seq;st.rifts[op.id].biome=createBiomeRun(profile,profileSeed);}
     p.resources.rift_cores++;gain("SK007",6.5);detail={id:op.id,ratio:op.ratio,encounter,...(profile?{biome:profile.name}: {})};break;
    }
    case "enterRift":{
@@ -140,12 +157,15 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     require(whole(l,1,100)&&whole(pl,1,100)&&whole(op.streams,1,3)&&["practice","goliath","biome"].includes(op.target),"VOLLEY_INVALID");
     const tier=l>=100?4:l>=75?3:l>=50?2:l>=25?1:0;
     const maxStreams=pl>=25?3:pl>=10?2:1;
-    const maxQ=Math.min(10,[2,4,6,8,10][tier]+(has("ITEM144")?2:0),1+Math.floor(p.stats.WIS/10));
+    require(whole(op.charge,1,1000),"VOLLEY_CAP");
+    const modifiers=gearModifiers(st.equipment,pack);
+    const computed=volleyValues(pack.rulebook,{level:l,INT:p.stats.INT,WIS:p.stats.WIS,charge:op.charge,
+     costMultiplier:.8055,chargeBonus:(has("ITEM144")?2:0)+modifiers.chargeBonus,castMultiplier:(has("ITEM148")?1.25:1)*modifiers.castMultiplier,
+     damageMultiplier:(has("ITEM137")?1.3:has("ITEM201")?2:1)*modifiers.damageMultiplier});
+    const {count:n,maxCharge:maxQ,mana:per,seconds:main,distance,damage:raw}=computed.values;
     require(whole(op.charge,1,maxQ)&&op.streams<=maxStreams,"VOLLEY_CAP");
-    const n=[1,5,10,15,25][tier],extra=[0,4,3,2,1][tier],per=Math.ceil((10+(n-1)*extra+n*10*(op.charge-1))*.8055);
-    const main=(4+2*(op.charge-1))/(has("ITEM148")?1.25:1);
     const bonus=pl>=100 ? .30:pl>=75 ? .25+(pl-75)*.05/25:pl>=50 ? .20+(pl-50)*.05/25:pl>=25 ? .15+(pl-25)*.05/25:.10+(pl-1)*.05/24;
-    const efficiency=Math.min(1,.20+.008*(pl-1)+(has("ITEM139") ? .15 : 0)+((op.target==="goliath"||op.target==="biome")?bonus:0));
+    const efficiency=Math.min(1,.20+.008*(pl-1)+(has("ITEM139") ? .15 : 0)+modifiers.parallelEfficiency+((op.target==="goliath"||op.target==="biome")?bonus:0));
     // E970: all completed casts held until simultaneous release.
     physical=op.streams===1?main:main/efficiency;
     const formationSeconds=physical;
@@ -158,10 +178,8 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     pay(per*op.streams);advance(physical);
     let impact=0;
     if(op.target==="goliath"){
-     require(op.clearLineConfirmed===true&&num(op.distanceMeters,0,[16,25,35,45,60][tier])&&st.activeRift!==null,"COMBAT_REQUIRES_CONFIRMED_LINE");
+     require(op.clearLineConfirmed===true&&num(op.distanceMeters,0,distance)&&st.activeRift!==null,"COMBAT_REQUIRES_CONFIRMED_LINE");
      const r=getRift(st.activeRift!);require(r.template==="goliath"&&!r.defeated,"COMBAT_TARGET_UNAVAILABLE");
-     const k=1+.05*(l-1)+.001*(l-1)**2;
-     const raw=3*p.stats.INT*k*op.charge**.75*(has("ITEM137")?1.3:has("ITEM201")?2:1)*1.2;
      const xs=[1,25,50,75,100],ys=[.25,.35,.45,.60,.75];
      const pierce=tier===4?ys[4]:ys[tier]+(ys[tier+1]-ys[tier])*(l-xs[tier])/(xs[tier+1]-xs[tier]);
      impact=Math.max(0,raw-420*(1-pierce));
@@ -170,25 +188,24 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
      require(impact*n*op.streams>=240000,"COMBAT_REQUIRES_ADJUDICATION");
      advance(1);physical+=1;r.defeated=true;
      const oldXp=p.stats.xp,oldLv=p.stats.level;
-     charGain(p,5905);
+     charGain(p,5905,pack);
      detail={target:"goliath",rawPerArrow:raw,damagePerHit:impact,hitCount:Math.ceil(240000/impact),unusedArrows:n*op.streams-Math.ceil(240000/impact),
       hpRemoved:240000,xpNominal:5905,xpBefore:oldXp,xpAfter:p.stats.xp,levelBefore:oldLv,levelAfter:p.stats.level,lootPending:true};
     }
     if(op.target==="biome"){
-     require(op.clearLineConfirmed===true&&num(op.distanceMeters,0,[16,25,35,45,60][tier])&&typeof op.targetId==="string","COMBAT_REQUIRES_CONFIRMED_LINE");
+     require(op.clearLineConfirmed===true&&num(op.distanceMeters,0,distance)&&typeof op.targetId==="string","COMBAT_REQUIRES_CONFIRMED_LINE");
      const b=currentBiome(),target=biomeTarget(b,op.targetId!);
-     const k=1+.05*(l-1)+.001*(l-1)**2,raw=3*p.stats.INT*k*op.charge**.75*(has("ITEM137")?1.3:has("ITEM201")?2:1)*1.2;
      const xs=[1,25,50,75,100],ys=[.25,.35,.45,.60,.75];
      const pierce=tier===4?ys[4]:ys[tier]+(ys[tier+1]-ys[tier])*(l-xs[tier])/(xs[tier+1]-xs[tier]);
      impact=Math.max(0,raw-target.res*(1-pierce));
      require(impact*n*op.streams>=target.hp,"COMBAT_REQUIRES_ADJUDICATION");
-     advance(1);physical+=1;biomeKill(b,op.targetId!);charGain(p,target.xp);
+     advance(1);physical+=1;biomeKill(b,op.targetId!);charGain(p,target.xp,pack);
      detail={target:op.targetId,damagePerHit:impact,hitCount:Math.ceil(target.hp/impact),unusedArrows:n*op.streams-Math.ceil(target.hp/impact),hpRemoved:target.hp,xpNominal:target.xp,lootPending:true};
     }
     const gainXp=op.streams===1?6.5:13;gain("SK021",gainXp*op.streams);
     if(op.streams>1){st.parallelRemainderMs+=1000*(main/efficiency);const minutes=Math.floor(st.parallelRemainderMs/60000);
      st.parallelRemainderMs-=minutes*60000;gain("SK014",5*minutes);}
-    detail={...detail,streams:op.streams,arrows:n*op.streams,charge:op.charge,costPerVolley:per,formationSeconds,...(op.approach?{approachMeters,approachSeconds:approachMeters/5,heldSeconds:Math.max(0,approachMeters/5-formationSeconds)}:{})};break;
+    detail={...detail,...(pack.rulebook?.["somnia.volley"]?{ruleRevision:computed.revision}:{}),streams:op.streams,arrows:n*op.streams,charge:op.charge,costPerVolley:per,formationSeconds,...(op.approach?{approachMeters,approachSeconds:approachMeters/5,heldSeconds:Math.max(0,approachMeters/5-formationSeconds)}:{})};break;
    }
    case "collect":{
     const r=getRift(op.id);require(st.activeRift===op.id&&r.template==="goliath"&&r.defeated&&!r.collected,"LOOT_NOT_AVAILABLE");
@@ -207,6 +224,22 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
     // Actual portable equipment and finite physical stock, never automatic mass mining.
     physical=harvest.seconds/((tool?.speed??1)*(op.toolId==="ITEM118"&&harvest.item.endsWith("_ore")?1.2:1));advance(physical);add(harvest.item,harvest.quantity);detail={...harvest,physicalSeconds:physical};break;
    }
+   case "practiceSkill":{
+    require(typeof op.skillId==="string"&&/^SK[0-9]{3,6}$/.test(op.skillId)&&whole(op.count,1,300)&&whole(op.charge,1,1000),"PRACTICE_SKILL");
+    const id="somnia.skill."+op.skillId,book=pack.rulebook;
+    require(book&&Object.hasOwn(book,id),"SKILL_RULE_UNKNOWN");
+    const ledger=Object.hasOwn(p.resources,op.skillId+"_level")?p.resources:p.stats;
+    let gained=0;physical=0;
+    for(let i=0;i<op.count;i++){
+     const level=ledger[op.skillId+"_level"];
+     require(whole(level,1,100),"SKILL_STATE");
+     const result=runRule(book!,id,{level,INT:p.stats.INT,WIS:p.stats.WIS,STR:p.stats.STR,DEX:p.stats.DEX,VIT:p.stats.VIT,LUK:p.stats.LUK,charge:op.charge});
+     const {mana,seconds,xp,chargeCap}=result.outputs;
+     require(num(mana,0,1e9)&&num(seconds,.001,86400)&&num(xp,0,1e9)&&whole(chargeCap,1,1000)&&op.charge<=chargeCap,"PRACTICE_OUTPUT");
+     pay(mana);advance(seconds);physical+=seconds;gain(op.skillId,xp);gained+=xp;
+    }
+    detail={skillId:op.skillId,ruleRevision:book![id].revision,count:op.count,xpNominal:gained};break;
+   }
    case "craft":{
     require(["training_set_25","training_set_8"].includes(op.recipe)&&whole(op.count,1,20)&&whole(p.stats.SK039_level,1,100),"CRAFT_RECIPE");
     const n=op.recipe==="training_set_25"?25:8,wood=op.recipe==="training_set_25"?48:12;
@@ -223,16 +256,16 @@ export function resolveSomniaPlan(pack:LabPack,session:LabSession,event:SomniaPl
    }
    case "equip":{
     require(!st.activeRift&&!st.barrier,"EQUIP_OUTSIDE_RIFT_AND_BARRIER_OFF_REQUIRED");
-    checkSomniaEquipment(op.equipment,p.inventory);
-    const previous=gearTotals(st.equipment),next=gearTotals(op.equipment);
+    checkSomniaEquipment(op.equipment,p.inventory,gear);
+    const previous=gearTotals(st.equipment,gear),next=gearTotals(op.equipment,gear);
     // E987: regenerate before each five-second slot transition. Treat a two-hand pair atomically.
     const changed=slots.filter(k=>st.equipment[k]!==op.equipment[k]);
     physical=5*changed.length;
     const swap=(keys:SomniaSlot[])=>{
      advance(5*keys.length,5*keys.length);
-     const old=gearTotals(st.equipment);
+     const old=gearTotals(st.equipment,gear);
      for(const key of keys)st.equipment[key]=op.equipment[key];
-     const now=gearTotals(st.equipment);
+     const now=gearTotals(st.equipment,gear);
      for(const k of Object.keys(old))p.stats[k]+=now[k]-old[k];
      const caps=cap();p.resources.hp=Math.min(p.resources.hp,caps.hp);p.resources.mp=Math.min(p.resources.mp,caps.mp);
     };

@@ -195,6 +195,7 @@ export async function installFreshDanmachiWorld(projectId:string){
 export async function loadLabSessionFromKv(projectId:string,sessionId:string):
  Promise<{pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
  readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
+ readEpisode?:(sourceRef:string)=>Promise<import("./episode.ts").Episode|undefined>;
  recallOwnedRefs?:(pairs:import("./npc_memory_archive.ts").RecallPair[])=>Promise<void>;
  recallRegistry?:(beats:import("./narrative_guard.ts").LabNarrativeBeat[])=>Promise<WorldRegistry>}>{
  if(!projectRe.test(projectId)||!projectRe.test(sessionId))throw Error("LAB_SESSION_ID_INVALID");
@@ -206,6 +207,7 @@ export async function loadLabSessionFromKv(projectId:string,sessionId:string):
  if(archive.value)throw Error("LAB_CAMPAIGN_ARCHIVED");
  const session=await decodeLabSessionFromKv(kv,projectId,sessionId,saved.value,pack);
  return {pack,packRevision,session,sessionRevision:saved.value.revision,
+  readEpisode:async(ref:string)=>(await kv.get<{event:LabConfirmedEvent}>([ROOT,"event_refs",projectId,sessionId,ref])).value?.event.episode,
   ...(kv.backend==="google-docs"?{
    readArchivedMemories:(ids:string[])=>readArchivedNpcMemories(kv,session,ids),
    recallOwnedRefs:async(pairs:import("./npc_memory_archive.ts").RecallPair[])=>{await recallOwnedMemoryRefs(kv,session,pack,pairs);},

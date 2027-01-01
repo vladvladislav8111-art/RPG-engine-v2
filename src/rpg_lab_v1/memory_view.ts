@@ -1,3 +1,4 @@
+import {rankMemories,memoryMatch} from "./episode.ts";
 /** Privacy-aware, read-only memory retrieval from an authoritative RPG Lab session.
  * Subjective memories are not canon facts; readers see only the NPCs selected.
  */
@@ -5,7 +6,6 @@ import {validateLabSession,type LabSession,type LabMemory} from "./session.ts";
 import type {LabPack} from "./engine.ts";
 import {featureReview} from "./npc_perception.ts";
 const ID=/^[A-Za-z_][A-Za-z0-9_.:-]{0,79}$/;
-const rank=(s?:string)=>s==="life_defining"?4:s==="important"?3:s==="ordinary"?2:1;
 export type LabMemoryViewRequest={
  npcIds?:string[];maxPerNpc?:number;includePrivate?:boolean;query?:string;
 };
@@ -21,19 +21,14 @@ export function reviewLabSessionMemory(pack:LabPack,session:LabSession,req:LabMe
  const includePrivate=req.includePrivate??false;
  if(typeof includePrivate!=="boolean")throw Error("LAB_MEMORY_PRIVACY_INVALID");
  const query=req.query??"";
- if(typeof query!=="string"||query.length>120)throw Error("LAB_MEMORY_QUERY_INVALID");
+ if(typeof query!=="string"||query.length>4000)throw Error("LAB_MEMORY_QUERY_INVALID");
  const needle=query.trim().toLowerCase();
  const report=npcIds.map(npcId=>{
   const state=session.npcs[npcId];
   const all=[...new Map([...(archived[npcId]??[]),...(state?.memories??[])].map(m=>[m.sourceRef,m])).values()];
-  const memories=all.filter(m=>
-    (includePrivate||m.privacy==="public")&&
-    (!needle||[m.summary,m.sourceRef,m.sourceActor??"",m.locationId??""]
-       .some(t=>t.toLowerCase().includes(needle))));
-  // Chronology is retained by learnedAt, which may be a narrative clock; never
-  // fabricate real timestamps. Within equal salience, preserve save order.
-  const selected=memories.map((m,i)=>({m,i})).sort((a,b)=>rank(b.m.salience)-rank(a.m.salience)||b.i-a.i)
-   .slice(0,maxPerNpc).map(({m})=>({
+  const memories=all.filter(m=>m.knownBy.includes(npcId)&&(includePrivate||m.privacy==="public")&&(!needle||memoryMatch(m,query)>0));
+  const selected=rankMemories(all,npcId,query,maxPerNpc,includePrivate).map(({m,score})=>({
+    matchScore:score,...(m.episodeIndex?{categories:m.episodeIndex.categories,importance:m.episodeIndex.importance}:{}),
     sourceRef:m.sourceRef,learnedAt:m.learnedAt,eventTime:m.eventTime??null,
     locationId:m.locationId??null,perceivedFact:m.perceivedFact??m.summary,
     channel:m.channel??"unspecified",sourceActor:m.sourceActor??null,

@@ -251,3 +251,48 @@ Deno.test("Partial checkpoint inventory repair is explicit, scoped and idempoten
  assert.throws(()=>resolveSomniaPlan(pack,{...state,player:result.player},fix),/IMPORT_RECONCILIATION_SCOPE/);
  assert.throws(()=>resolveSomniaPlan(pack,{...state,sessionId:"other_session"},fix),/IMPORT_RECONCILIATION_SCOPE/);
 });
+
+Deno.test("Data-driven volley changes actual reducer output without editing skill code",async()=>{
+ const {legacyVolley}=await import("../src/rpg_lab_v1/rulebook.ts");
+ const s=setup();
+ const rule=structuredClone(legacyVolley);rule.revision=2;rule.outputs.count="arrows*2";
+ const custom={...pack,rulebook:{"somnia.volley":rule}};
+ const turn=event("rule1","D12 14:06:35.382",[{kind:"volley",charge:2,streams:1,target:"practice"}]);
+ const old=resolveSomniaPlan(pack,s,turn),updated=resolveSomniaPlan(custom,s,turn);
+ assert.equal(updated.receipt[0].detail.arrows,2*(old.receipt[0].detail.arrows as number));
+ assert.equal(updated.receipt[0].detail.ruleRevision,2);
+ assert.equal(s.player.resources.SK021_xp,12149);
+});
+Deno.test("Configured family generates new procedural rifts and persists profile snapshot",()=>{
+ const custom:LabPack={...pack,somniaConfig:{maxRiftRatio:8,maxRiftCores:5,characterCap:100},
+  biomeFamilies:{caverns:{profileId:"a004",level:[12,70],rooms:[5,9],span:[60,120],variancePercent:20}}};
+ const s=setup(),turn=event("newbiome","D12 14:07:15.382",[{kind:"openRift",id:"rift_cave40",template:"cave_40",ratio:8,procedural:{family:"caverns",level:40}}]);
+ const first=resolveSomniaPlan(custom,s,turn),second=resolveSomniaPlan(custom,s,turn);
+ assert.deepEqual(first,second);
+ assert.equal(first.player.somnia!.rifts.rift_cave40.biome!.profile.level,40);
+ assert.equal(first.player.somnia!.rifts.rift_cave40.ratio,8);
+ validateSomniaState(custom,{...s,player:first.player});
+ assert.throws(()=>resolveSomniaPlan(pack,s,turn),/BIOME_FAMILY_UNKNOWN/);
+});
+Deno.test("Configured gear is owned, has slot checks and alters real volley charge",()=>{
+ const custom:LabPack={...pack,somniaConfig:{gear:{TEST_RING:{slots:["ring1","ring2"],stats:{INT:10},modifiers:{damageMultiplier:2,chargeBonus:2}}}}};
+ const s=setup();s.player.inventory.TEST_RING=1;
+ const outfit={...initialEquipment,ring1:"TEST_RING"};
+ const turn=event("equip_new","D12 14:06:45.382",[{kind:"equip",equipment:outfit},{kind:"volley",charge:8,streams:1,target:"practice"}]);
+ const result=resolveSomniaPlan(custom,s,turn);
+ assert.equal(result.player.stats.INT,s.player.stats.INT-40+10);
+ assert.equal(result.player.somnia!.equipment.ring1,"TEST_RING");
+ assert.throws(()=>resolveSomniaPlan(custom,{...s,player:{...s.player,inventory:{...s.player.inventory,TEST_RING:0}}},turn),/EQUIP_NOT_OWNED/);
+});
+Deno.test("New skill training and XP threshold are defined by data, not a new switch case",()=>{
+ const custom:LabPack={...pack,rulebook:{
+  "somnia.skill.SK020":{revision:1,inputs:["level","INT","WIS","STR","DEX","VIT","LUK","charge"],outputs:{mana:"charge*2",seconds:"3",xp:"10+level",chargeCap:"4"}},
+  "somnia.progression.SK020":{revision:1,inputs:["level"],outputs:{threshold:"20000+level"}}
+ }};
+ const s=setup();
+ const result=resolveSomniaPlan(custom,s,event("universal_training","D12 14:06:25.382",[{kind:"practiceSkill",skillId:"SK020",count:2,charge:3}]));
+ assert.equal(result.receipt[0].detail.xpNominal,126);
+ assert.equal(result.player.resources.SK020_xp,10816);
+ assert.equal(result.receipt[0].internalSeconds,6);
+ assert.throws(()=>resolveSomniaPlan(pack,s,event("no_definition","D12 14:06:25.382",[{kind:"practiceSkill",skillId:"SK020",count:1,charge:1}])),/SKILL_RULE_UNKNOWN/);
+});

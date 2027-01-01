@@ -1,3 +1,4 @@
+import {rankMemories,episodeExcerpts,type Episode} from "./episode.ts";
 import {biomeView,resolvedBiomes} from "./biome_catalog.ts";
 import {effectiveSomniaPack} from "./somnia_state.ts";
 import type {WorldRegistry} from "./world_registry_archive.ts";
@@ -9,7 +10,7 @@ import {evaluateLabPack,type LabPack,type LabJob} from "./engine.ts";
 import type {GoogleSourceIndex} from "./google_sync.ts";
 import {reviewLabSessionMemory,type LabMemoryViewRequest} from "./memory_view.ts";
 import {withSessionDefaults,type LabSession,type LabMemory} from "./session.ts";
-import {buildLabSceneBrief} from "./living_world.ts";
+import {buildLabSceneBrief,dueLabWorldProjects} from "./living_world.ts";
 import {narrativeMinute} from "./events.ts";
 import {effectiveJinwooMaxHp,effectiveJinwooMaxMp,effectiveJinwooStaminaReserve,
  projectJinwooFalna} from "./shadow_monarch_rules.ts";
@@ -22,6 +23,7 @@ export type LabSourceLoader=(projectId:string)=>Promise<GoogleSourceIndex>;
 export type LabSessionLoader=(projectId:string,sessionId:string)=>Promise<{
  pack:LabPack;packRevision:number;session:LabSession;sessionRevision:number;
  readArchivedMemories?:(ids:string[])=>Promise<Record<string,LabMemory[]>>;
+ readEpisode?:(sourceRef:string)=>Promise<Episode|undefined>;
  recallOwnedRefs?:(pairs:import("./npc_memory_archive.ts").RecallPair[])=>Promise<void>;
  recallRegistry?:(beats:import("./narrative_guard.ts").LabNarrativeBeat[])=>Promise<WorldRegistry>;
 }>;
@@ -75,9 +77,30 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
     featureIds:spec.featureIds as string[]|undefined,
     maxMemories:spec.maxMemories===undefined?8:spec.maxMemories as number,
    });
-   const envelope={...brief,packRevision:loaded.packRevision,
+   const utterance=spec.utterance??"";
+   if(typeof utterance!=="string"||utterance.length>4000)throw Error("LAB_SCENE_UTTERANCE_INVALID");
+   const archived=utterance&&loaded.readArchivedMemories?await loaded.readArchivedMemories(spec.npcIds as string[]):{};
+   const episodicRecall=[];
+   if(utterance)for(const npcId of spec.npcIds as string[]){
+    const all=[...(archived[npcId]??[]),...(loaded.session.npcs[npcId]?.memories??[])];
+    const matches=rankMemories(all,npcId,utterance,Math.min(6,(spec.maxMemories as number|undefined)??8),true);
+    const memories=[];
+    for(const {m,score} of matches){
+     const episode=m.episodeIndex&&loaded.readEpisode?await loaded.readEpisode(m.sourceRef):undefined;
+     memories.push({sourceRef:m.sourceRef,perceivedFact:m.perceivedFact??m.summary,confidence:m.confidence??null,channel:m.channel??null,
+      score,candidateOnly:true,excerptAvailable:!!episode,excerpts:episode?episodeExcerpts(episode,npcId):[]});
+    }
+    episodicRecall.push({npcId,memories});
+   }
+   let decisionQueue:ReturnType<typeof dueLabWorldProjects>|undefined;
+   if(spec.plannedTime!==undefined||loaded.pack.requireAutonomyResolution){
+    const from=narrativeMinute(loaded.session.gameClock),to=spec.plannedTime===undefined?from:typeof spec.plannedTime==="string"?narrativeMinute(spec.plannedTime):null;
+    if(from===null||to===null||to<from||to-from>10080)throw Error("LAB_SCENE_PLANNED_TIME_INVALID");
+    decisionQueue=dueLabWorldProjects(loaded.session.worldProjects,to);
+   }
+   const envelope={...brief,...(utterance?{episodicRecall}:{}),...(decisionQueue?{decisionQueue}:{}),packRevision:loaded.packRevision,
      sessionRevision:loaded.sessionRevision,sourceAttestedBySave:true};
-   if(JSON.stringify(envelope).length>45000)throw Error("LAB_SCENE_BRIEF_TOO_LARGE");
+   if(JSON.stringify(envelope).length>45000)throw Error("LAB_SCENE_BRIEF_TOO_LARGE:reduce actors or memory limit; exact excerpts were not truncated");
    jobs.push({...job,payload:{rpgLabSceneResolvedV1:envelope}});
    continue;
   }
@@ -150,7 +173,7 @@ export async function hydrateLabBridgeRequest(req:WorldV3BatchRequest,load:LabPa
     const st=loaded.session.player.somnia;
     const active=st?.activeRift?st.rifts[st.activeRift]?.biome:undefined;
     const completed=st?.completedBiomes??(loaded.pack.worldId==="danmachi.somnia"?["a001","a002","a003"]:[]);
-    biomeQuery={total:rows.length,offset,limit,catalog:rows.slice(offset,offset+limit).map(([id,p])=>({id,name:p.name,level:p.level,minSkill:p.minSkill,requires:p.requires??[],prerequisitesMet:(p.requires??[]).every(k=>completed.includes(k))})),active:active?biomeView(active):null,completed,readOnly:true};
+    biomeQuery={total:rows.length,offset,limit,...(loaded.pack.biomeFamilies?{proceduralFamilies:loaded.pack.biomeFamilies}:{}),catalog:rows.slice(offset,offset+limit).map(([id,p])=>({id,name:p.name,level:p.level,minSkill:p.minSkill,requires:p.requires??[],prerequisitesMet:(p.requires??[]).every(k=>completed.includes(k))})),active:active?biomeView(active):null,completed,readOnly:true};
    }
    const memoryReq=spec as LabMemoryViewRequest;
    let view=reviewLabSessionMemory(loaded.pack,loaded.session,memoryReq);

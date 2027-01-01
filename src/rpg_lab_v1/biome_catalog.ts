@@ -89,3 +89,26 @@ export function biomeKill(run:BiomeRun,target:string){biomeTarget(run,target);ru
 export function biomeClaim(run:BiomeRun,target:string){const m=biomeLayout(run)[run.room].creatures.find(m=>m.id===target);check(m&&run.dead.includes(target)&&!run.claimed.includes(target),"CLAIM_UNAVAILABLE");run.claimed.push(target);return {item:speciesAt(run.profile,m.species).loot,quantity:1};}
 export function biomeHarvest(run:BiomeRun,node:string,count:number,toolPower:number){const n=biomeLayout(run)[run.room].nodes.find(n=>n.id===node);check(n,"NODE_UNAVAILABLE");const res=run.profile.resources[n.resource];check(int(count,1,100)&&count<=n.stock-(run.harvested[node]??0)&&int(toolPower,0,100)&&toolPower>=res.power,"HARVEST_UNAVAILABLE");run.harvested[node]=(run.harvested[node]??0)+count;return {item:res.id,quantity:count,seconds:res.seconds*count};}
 export function biomeOpenCache(run:BiomeRun){const room=biomeLayout(run)[run.room];check(room.cache&&!run.opened.includes(room.id),"CACHE_UNAVAILABLE");run.opened.push(room.id);return {...room.cache};}
+
+/** One family supplies any number of reproducible instances, not one row per floor.
+ * Species/resources are curated; scaling and room size are generated within bounds. */
+export type BiomeFamily={profileId:string;level:[number,number];rooms:[number,number];span:[number,number];variancePercent:number};
+export type BiomeFamilies=Record<string,BiomeFamily>;
+export function validateBiomeFamilies(families:BiomeFamilies,catalog:BiomeCatalog){
+ check(families&&typeof families==="object"&&!Array.isArray(families)&&Object.keys(families).length<=128,"FAMILIES");
+ const range=(x:unknown,a:number,b:number):x is [number,number]=>Array.isArray(x)&&x.length===2&&int(x[0],a,b)&&int(x[1],x[0],b);
+ for(const [k,f] of Object.entries(families))check(id(k)&&f&&id(f.profileId)&&Object.hasOwn(catalog,f.profileId)&&range(f.level,1,1000)&&range(f.rooms,3,12)&&range(f.span,20,500)&&int(f.variancePercent,0,50),"FAMILY");
+ return families;
+}
+export function generateBiome(catalog:BiomeCatalog,families:BiomeFamilies,family:string,level:number,seed:number){
+ validateBiomeFamilies(families,catalog);check(Object.hasOwn(families,family)&&int(seed,0,0xffffffff),"FAMILY_UNKNOWN");
+ const f=families[family];check(int(level,...f.level),"FAMILY_LEVEL");
+ const base=catalog[f.profileId],r=random(seed),pick=(lo:number,hi:number)=>lo+r(hi-lo+1);
+ const scale=level/base.level;
+ const stat=(value:number,max:number,min:number)=>Math.max(min,Math.min(max,Math.round(value*scale*(100+pick(-f.variancePercent,f.variancePercent))/100)));
+ const creature=(m:BiomeCreature)=>({...m,hp:stat(m.hp,1e8,1),res:stat(m.res,1e7,0),xp:stat(m.xp,1e7,0)});
+ const profile:BiomeProfile={...structuredClone(base),name:base.name+" · "+level,level,
+  rooms:pick(...f.rooms),span:pick(...f.span),baseMana:stat(base.baseMana,10000,1),
+  creatures:base.creatures.map(creature),...(base.boss?{boss:creature(base.boss)}:{})};
+ validateBiomeCatalog({generated:profile});return profile;
+}

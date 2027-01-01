@@ -58,7 +58,7 @@ export function planNpcMemoryWindow(session:LabSession,explicit:RecallPair[]=[])
   for(const o of Object.values(session.player.workOrders??{}))if(o.clientNpcId===npcId&&o.status!=="delivered"&&o.status!=="cancelled")for(const ref of o.evidenceRefs)pinned.add(ref);
   for(const m of npc.memories)if(evidenceRefs.has(memoryOrigin(m))||evidenceRefs.has(m.sourceRef))pinned.add(m.sourceRef);
   // Keep the most significant and recent recollections in the active window.
-  const rank=(m:LabMemory)=>m.salience==="life_defining"?4:m.salience==="important"?3:m.salience==="ordinary"?2:1;
+  const rank=(m:LabMemory)=>m.episodeIndex?.importance??(m.salience==="life_defining"?10:m.salience==="important"?7:m.salience==="ordinary"?4:1);
   const ranked=npc.memories.map((m,i)=>({m,i})).filter(({m})=>!pinned.has(m.sourceRef))
    .sort((a,b)=>rank(b.m)-rank(a.m)||b.i-a.i);
   const desired=Math.max(0,288-npc.memories.filter(m=>pinned.has(m.sourceRef)).length);

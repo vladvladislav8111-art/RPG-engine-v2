@@ -1,4 +1,7 @@
-import {resolvedBiomes,type BiomeCatalog,type BiomeVariants} from "./biome_catalog.ts";
+import {captureEpisodeSpans,validateEpisode,type Episode} from "./episode.ts";
+import {validateSomniaConfig,type SomniaConfig} from "./somnia_state.ts";
+import {runRule,validateRulebook,type Rulebook} from "./rulebook.ts";
+import {resolvedBiomes,generateBiome,validateBiomeFamilies,type BiomeFamilies,type BiomeCatalog,type BiomeVariants} from "./biome_catalog.ts";
 import {validateLabContinuousRules,type LabContinuousRule} from "./continuous_process.ts";
 import {validateLabActionRules,type LabActionRule} from "./mechanical_actions.ts";
 import {validateAutonomyRules,type LabAutonomyRules} from "./autonomous_turn.ts";
@@ -50,7 +53,7 @@ export type LabPack={
  autonomyRules?:LabAutonomyRules;
  actionRules?:Record<string,LabActionRule>;
  continuousRules?:Record<string,LabContinuousRule>;
- biomeCatalog?:BiomeCatalog;biomeVariants?:BiomeVariants;
+ biomeCatalog?:BiomeCatalog;biomeVariants?:BiomeVariants;biomeFamilies?:BiomeFamilies;rulebook?:Rulebook;somniaConfig?:SomniaConfig;requireAutonomyResolution?:boolean;requireEpisodeForPlayerTurns?:boolean;
  progression:{xpThresholdFormula?:string;thresholds?:number[]};
 };
 export type LabJob={id:string;kind:string;args:Record<string,unknown>};
@@ -85,6 +88,11 @@ export function validateLabPack(pack:LabPack):LabPack{
  if(!safeObj(pack)||pack.schema!=="RPG_LAB_PACK_V1")throw Error("LAB_PACK_SCHEMA");
  ident(pack.projectId);ident(pack.worldId);validateFormulaRegistry(pack.formulas);
  if(pack.biomeCatalog!==undefined||pack.biomeVariants!==undefined)resolvedBiomes(pack.worldId,pack.biomeCatalog,pack.biomeVariants);
+ if(pack.requireEpisodeForPlayerTurns!==undefined&&typeof pack.requireEpisodeForPlayerTurns!=="boolean")throw Error("LAB_EPISODE_REQUIRED_MODE");
+ if(pack.requireAutonomyResolution!==undefined&&typeof pack.requireAutonomyResolution!=="boolean")throw Error("LAB_AUTONOMY_RESOLUTION_MODE");
+ if(pack.somniaConfig!==undefined){if(pack.worldId!=="danmachi.somnia")throw Error("SOMNIA_CONFIG_WORLD");validateSomniaConfig(pack.somniaConfig);}
+ if(pack.rulebook!==undefined)validateRulebook(pack.rulebook);
+ if(pack.biomeFamilies!==undefined)validateBiomeFamilies(pack.biomeFamilies,resolvedBiomes(pack.worldId,pack.biomeCatalog,pack.biomeVariants));
  // Full canonical NPC deep cores are persisted in the compressed world pack.
  // Allow their completed coverage without removing safety bounds on the world size.
  if(JSON.stringify(pack).length>280000)throw Error("LAB_PACK_TOO_LARGE");
@@ -344,6 +352,16 @@ export function evaluateLabJob(pack:LabPack,job:LabJob):unknown{
    }
    throw Error("LAB_LINOS_TASK_UNKNOWN");
   }
+  case "episode_capture":{
+   const e=a.episode as Episode;
+   if(!e||e.spans!==undefined)throw Error("LAB_EPISODE_CAPTURE_META");
+   const spans=captureEpisodeSpans(a.source as string,a.selections as Parameters<typeof captureEpisodeSpans>[1]);
+   const known=stringList(a.knownBy,60);
+   if(known.some(id=>!Object.hasOwn(pack.npcProfiles,id)))throw Error("LAB_EPISODE_CAPTURE_WITNESS");
+   return {episode:validateEpisode({...e,spans},known,known),readOnly:true,committed:false};
+  }
+  case "rule":return runRule(pack.rulebook??{},ident(a.ruleId),params(a.variables??{}));
+  case "procedural_biome":return generateBiome(resolvedBiomes(pack.worldId,pack.biomeCatalog,pack.biomeVariants),pack.biomeFamilies??{},ident(a.family),a.level as number,a.seed as number);
   case "formula":{
    const formulaId=ident(a.formulaId),f=pack.formulas[formulaId];if(!f)throw Error("LAB_FORMULA_NOT_FOUND");
    return {formulaId,value:plain(evaluateFormula(f,params(a.variables??{}),pack.formulas,[formulaId]))};
