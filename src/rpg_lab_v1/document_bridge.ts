@@ -1,5 +1,5 @@
 /** Hydration of the stateless, user-authorized Google Docs workflow. */
-import {prepareDocumentTurn,planDocumentTurnWrite,lookupDocumentRecord,type DocRef,type DocEvent,type DocPrepareRequest,type DocumentSource} from "./document_journal.ts";
+import {prepareDocumentTurn,planDocumentTurnWrite,planDocumentViewRepair,lookupDocumentRecord,type DocRef,type DocEvent,type DocPrepareRequest,type DocumentSource} from "./document_journal.ts";
 import type {WorldV3BatchRequest} from "../world_sim_v3/runtime_facade.ts";
 export type DocumentLoader=(documentId:string)=>Promise<{text:string;revisionId:string|null;tabId?:string}>;
 async function digest(s:string){
@@ -35,7 +35,8 @@ export async function hydrateDocumentTurns(req:WorldV3BatchRequest,load:Document
   if(spec.mode==="prepare")result=prepareDocumentTurn(sources,spec.request as DocPrepareRequest);
   else if(spec.mode==="lookup"&&typeof spec.code==="string"&&typeof spec.hash==="string")result=lookupDocumentRecord(sources,spec.code,spec.hash);
   else if(spec.mode==="plan_write"&&typeof spec.expectedRevision==="string"&&typeof spec.expectedPrevious==="string")
-   result=planDocumentTurnWrite(sources,spec.expectedRevision,spec.expectedPrevious,spec.event as DocEvent,typeof spec.connectorRevision==="string"?spec.connectorRevision:undefined);
+   result=planDocumentTurnWrite(sources,spec.expectedRevision,spec.expectedPrevious,spec.event as DocEvent,typeof spec.connectorRevision==="string"?spec.connectorRevision:undefined,obj(spec.connectorRevisions)?spec.connectorRevisions as Record<string,string>:undefined);
+  else if(spec.mode==="repair_views"&&typeof spec.expectedRevision==="string"&&typeof spec.expectedPrevious==="string")result=planDocumentViewRepair(sources,spec.expectedRevision,spec.expectedPrevious,obj(spec.connectorRevisions)?spec.connectorRevisions as Record<string,string>:undefined);
   else throw Error("LAB_DOCUMENT_BRIDGE_MODE");
   // No documents or protected passages are silently truncated. The caller can
   // request fewer actors/memories or split scene preparation into two jobs.

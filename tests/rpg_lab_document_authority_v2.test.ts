@@ -100,3 +100,53 @@ Deno.test("scene retains personal identity anchors without a cue and flags stale
  assert.equal(view.actors[0].scheduleGmCandidates[0].sourceRef,"E101");
  assert.equal(view.mechanical?.values.power,100);
 });
+import {planDocumentViewRepair} from "../src/rpg_lab_v1/document_journal.ts";
+const multiFixture=()=>{
+ const src=fixture(),codes=Array.from({length:15},(_,i)=>String(i).padStart(2,"0"));
+ for(const code of codes)if(!src.some(d=>d.code===code))src.push({code,documentId:"document_fixture_"+code+"_long_id",revision:"r"+code,text:"existing "+code});
+ src[0].text+="\nRPG_MULTIDOC_V1 | "+JSON.stringify({version:1,requiredSources:codes});
+ const h=src.find(d=>d.code==="01")!;
+ h.text+="\nRPG_HERO_PRESENTATION_V1 | "+JSON.stringify({appearance:"silver hair",aura:"relaxation; no automatic affection"});
+ for(const [key,value] of Object.entries({"hero.form":"male","hero.equipmentVisibility":"hidden","hero.auraMode":"free","hero.posture":"sitting","hero.location":"guild","hero.activeContact":"NPC-A, 5 minutes"}))h.text+="\nRPG_STATE_VIEW_V1 | "+JSON.stringify({key,value,sourceRef:"E101"});
+ return src;
+};
+function applyViews(src:DocumentSource[],plans:NonNullable<ReturnType<typeof planDocumentTurnWrite>["projectionPlans"]>){
+ for(const p of plans){const d=src.find(x=>x.documentId===p.documentId)!;assert.equal(d.revision,p.writeControl.requiredRevisionId);
+  for(const req of p.requests){
+   if("insertText" in req&&req.insertText)d.text+=req.insertText.text;
+   else if("replaceAllText" in req&&req.replaceAllText){const r=req.replaceAllText;assert.equal(d.text.split(r.containsText.text).length,2);d.text=d.text.replace(r.containsText.text,r.replaceText);}
+  }d.revision+="x";
+ }
+}
+Deno.test("profile is compulsory, current presentation independent of query; route journal changes into existing documents",()=>{
+ const src=multiFixture();
+ assert.throws(()=>prepareDocumentTurn(src.filter(d=>d.code!=="01"),{utterance:"hi",npcIds:["NPC-A"]}),/SOURCE_REQUIRED:01/);
+ const initial=prepareDocumentTurn(src,{utterance:"hi",npcIds:["NPC-A"]});
+ assert.equal(initial.heroPresentation?.identity.appearance,"silver hair");
+ assert.equal(initial.heroPresentation?.current.find(r=>r.key==="hero.auraMode")?.value,"free");
+ const e={...event(102),stateChanges:[{code:"01" as const,key:"hero.equipmentVisibility",before:"hidden",value:"visible"},{code:"14" as const,key:"inventory.sword.quantity",value:1}],mechanicalChanges:[{key:"skill.fire.level",before:1,after:2,sourceRef:"E102"}],actorChanges:[{npcId:"NPC-A",axis:"schedule" as const,key:"tomorrow",value:"meeting",sourceRef:"E102"}]};
+ assert.throws(()=>planDocumentTurnWrite(src,"r1","E101",{...e,stateChanges:[{code:"01",key:"hero.equipmentVisibility",before:"wrong",value:"visible"}]}),/BEFORE_MISMATCH/);
+ const plan=append(src,e,"E101");assert.deepEqual(plan.projectionPlans?.map(p=>p.code).sort(),["01","04","06","07","14"]);
+ assert.equal(plan.applyOrder,"08_FIRST_THEN_VIEWS");
+ const partial=prepareDocumentTurn(src,{utterance:"hi",npcIds:["NPC-A"]});
+ assert.equal(partial.documentViews?.readyForPlay,false);assert.equal(partial.documentViews?.pendingCount,5);
+ assert.equal(partial.heroPresentation?.current.find(r=>r.key==="hero.equipmentVisibility")?.value,"visible");
+ assert.throws(()=>planDocumentTurnWrite(src,src[0].revision,"E102",event(103)),/STATE_VIEWS_PENDING/);
+ applyViews(src,plan.projectionPlans!.filter(p=>p.code==="01"));
+ const repair=planDocumentViewRepair(src,src[0].revision,"E102");assert.equal(repair.pendingCount,4);
+ applyViews(src,repair.projectionPlans);
+ assert.equal(prepareDocumentTurn(src,{utterance:"hi",npcIds:["NPC-A"]}).documentViews?.readyForPlay,true);
+ assert.equal(planDocumentViewRepair(src,src[0].revision,"E102").pendingCount,0);
+ const next=append(src,{...event(103),stateChanges:[{code:"01",key:"hero.equipmentVisibility",before:"visible",value:"hidden"}]},"E102");
+ applyViews(src,next.projectionPlans!);
+ const hero=src.find(d=>d.code==="01")!;
+ assert.equal(hero.text.split('"key":"hero.equipmentVisibility"').length,2);
+ assert.equal(prepareDocumentTurn(src,{utterance:"hi",npcIds:["NPC-A"]}).heroPresentation?.current.find(r=>r.key==="hero.equipmentVisibility")?.value,"hidden");
+});
+Deno.test("multi-document plan requires editor CAS for every affected read-only source",()=>{
+ const src=multiFixture(),d=src.find(x=>x.code==="01")!;d.revisionKind="content_digest";d.revision="sha256:example";
+ const e={...event(102),stateChanges:[{code:"01" as const,key:"hero.form",before:"male",value:"female"}]};
+ assert.throws(()=>planDocumentTurnWrite(src,"r1","E101",e),/CONNECTOR_REVISION_REQUIRED:01/);
+ const p=planDocumentTurnWrite(src,"r1","E101",e,undefined,{"01":"editor-rev"});
+ assert.equal(p.projectionPlans?.find(p=>p.code==="01")?.writeControl.requiredRevisionId,"editor-rev");
+});

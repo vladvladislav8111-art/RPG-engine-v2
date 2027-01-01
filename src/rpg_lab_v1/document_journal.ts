@@ -4,6 +4,7 @@
 import {captureEpisodeSpans,episodeExcerpts,episodeIndex,memoryMatch,validateEpisode,cueTokens,episodeCategories,type Episode,type EpisodeCategory} from "./episode.ts";
 import {elapsedLabMs,parseLabClock} from "./game_clock.ts";
 import {evaluateMechanicGraph,type MechanicGraph,type EquippedInstance} from "./mechanic_graph.ts";
+import {inspectViews,validateStateChanges,eventViewRows,projectionPlans,verifyViewBefore,type DocStateChange} from "./document_views.ts";
 import type {LabVariables} from "./formulas.ts";
 export type DocumentSource={code:string;documentId:string;revision:string;revisionKind?:"google_revision"|"content_digest";tabId?:string;text:string};
 export type DocRef={code:string;documentId:string};
@@ -13,7 +14,7 @@ export type DocReality={id:string;revision:number;stage:"proposed"|"preparation"
 export type DocActorChange={npcId:string;axis:"relationship"|"development"|"belief"|"mood"|"knowledge"|"schedule"|"commitment";key:string;value:string;sourceRef:string};
 export type DocMechanicalChange={key:string;before:number;after:number;sourceRef:string};
 export type DocRankUse={policyId:string;rank:string;requiredRank:string;allowed:boolean};
-export type DocEvent={sourceRef:string;time:string;summary:string;knownBy:string[];observations:DocObservation[];episode:Episode;links?:DocLink[];realities?:DocReality[];actorChanges?:DocActorChange[];mechanicalChanges?:DocMechanicalChange[];rankUses?:DocRankUse[]};
+export type DocEvent={sourceRef:string;time:string;summary:string;knownBy:string[];observations:DocObservation[];episode:Episode;links?:DocLink[];realities?:DocReality[];actorChanges?:DocActorChange[];mechanicalChanges?:DocMechanicalChange[];rankUses?:DocRankUse[];stateChanges?:DocStateChange[]};
 export type HistoricalRecall={code:string;hash:string;sourceRef:string;npcId:string;start:number;end:number;categories:EpisodeCategory[];importance:number;cues:string[]};
 const recallMarker="RPG_RECALL_INDEX_V2 | ";
 const eventMarker="RPG_EVENT_V2 | ";
@@ -110,6 +111,7 @@ function validateDocEvent(e:DocEvent){
  for(const m of e.mechanicalChanges??[])check(m&&id(m.key)&&Number.isFinite(m.before)&&Number.isFinite(m.after)&&Math.abs(m.before)<=1e12&&Math.abs(m.after)<=1e12&&m.sourceRef===e.sourceRef,"MECHANICAL_CHANGE");
  check(Array.isArray(e.rankUses??[])&&(e.rankUses??[]).length<=12,"RANK_USES");
  for(const r of e.rankUses??[])check(r&&id(r.policyId)&&id(r.rank)&&id(r.requiredRank)&&typeof r.allowed==="boolean","RANK_USE");
+ validateStateChanges(e.stateChanges);
  return e;
 }
 const normalize=(s:string)=>s.normalize("NFKC").toLowerCase().replace(/ё/g,"е");
@@ -120,6 +122,7 @@ export type DocPrepareRequest={utterance:string;npcIds:string[];aliases?:Record<
 export function prepareDocumentTurn(sources:DocumentSource[],req:DocPrepareRequest){
  check(req&&typeof req.utterance==="string"&&req.utterance.length<=4000&&ids(req.npcIds,8),"PREPARE");
  const index=indexDocumentSources(sources),master=index.docs.get("08");check(master&&index.lastAnchor,"MASTER_ANCHOR");
+ const views=inspectViews(index.docs,index.events.values(),index.lastAnchor.turn);
  const limit=req.maxPerNpc??4;check(Number.isSafeInteger(limit)&&limit>=1&&limit<=8,"MEMORY_LIMIT");
  const actors=req.npcIds.map(npcId=>{
   const own=[...index.events.values()].filter(e=>e.observations.some(o=>o.npcId===npcId));
@@ -172,7 +175,7 @@ export function prepareDocumentTurn(sources:DocumentSource[],req:DocPrepareReque
  return {schema:"LAB_DOCUMENT_TURN_V2",readOnly:true,committed:false,gmOnly:true,notPlayerVisible:true,
   sourceMode:"GOOGLE_DOCUMENTS_ONLY",masterRevision:master.revision,masterRevisionKind:master.revisionKind??"google_revision",masterDocumentId:master.documentId,
   anchor:{...index.lastAnchor,excerpt:index.lastAnchor.excerpt.slice(-2400)},sourceRevisions:sources.map(({code,documentId,revision,revisionKind})=>({code,documentId,revision,revisionKind:revisionKind??"google_revision"})),
-  actors,worldRealities:worlds,recordedMechanicalChanges:[...mechanicalLatest.values()].slice(-48),unresolvedPointerCount:index.missing.length,unresolvedPointers:index.missing.slice(0,12),...(rank?{rank}:{}),...(mechanical?{mechanical}:{}),
+  actors,worldRealities:worlds,...(views?{heroPresentation:{identity:views.identity,current:[...views.effective.values()].filter(r=>r.code==="01"),gmOnly:true},documentViews:{readyForPlay:views.pending.length===0,pending:views.pending.slice(0,40).map(({code,key,sourceRef})=>({code,key,sourceRef})),pendingCount:views.pending.length,current:[...views.effective.values()].filter(r=>r.code!=="01"&&(r.code!=="06"&&r.code!=="07"||req.npcIds.some(n=>r.key.startsWith("npc."+n+".")))).slice(-30)}}:{}),recordedMechanicalChanges:[...mechanicalLatest.values()].slice(-48),unresolvedPointerCount:index.missing.length,unresolvedPointers:index.missing.slice(0,12),...(rank?{rank}:{}),...(mechanical?{mechanical}:{}),
   constraints:["Legacy source candidates are GM-only; verify ownership, chronology, and canon before narration.","Only active world realities apply. Preparation does not grant ranks, pay or access.","Core identity is not current state. Legacy state, recent and calendar candidates are GM-only historical evidence; do not make stale plans current without checking their source. Identity anchors remain in scene context even without a cue. No automatic NPC decisions."]};
 }
 export function checkDocumentRank(realities:DocReality[],req:{policyId:string;rank:string;requiredRank:string}){
@@ -184,12 +187,16 @@ export function checkDocumentRank(realities:DocReality[],req:{policyId:string;ra
 }
 /** A validated write plan only; caller applies the CAS append via native Docs.
  * Source revision and prior cursor bind the plan to the shared actual document. */
-export function planDocumentTurnWrite(sources:DocumentSource[],expectedRevision:string,expectedPrevious:string,event:DocEvent,connectorRevision?:string){
+export function planDocumentTurnWrite(sources:DocumentSource[],expectedRevision:string,expectedPrevious:string,event:DocEvent,connectorRevision?:string,connectorRevisions?:Record<string,string>){
  const index=indexDocumentSources(sources),master=index.docs.get("08");
  check(master&&master.revision===expectedRevision&&index.lastAnchor?.sourceRef===expectedPrevious,"STALE_MASTER");
  const writeRevision=connectorRevision??(master.revisionKind==="content_digest"?undefined:master.revision);
  check(text(writeRevision,256)&&!writeRevision.startsWith("sha256:"),"CONNECTOR_REVISION_REQUIRED");
  validateDocEvent(event);
+ const views=inspectViews(index.docs,index.events.values(),index.lastAnchor!.turn);
+ check(!event.stateChanges?.length||views,"STATE_VIEWS_NOT_CONFIGURED");
+ if(views){check(views.pending.length===0,"STATE_VIEWS_PENDING");verifyViewBefore(views,event);}
+ const projections=views?projectionPlans(index.docs,views,eventViewRows(event),connectorRevisions):[];
  check(!index.events.has(event.sourceRef)&&!Array.from(index.records.values()).some(r=>r.sourceRef===event.sourceRef),"DUPLICATE_EVENT");
  check(event.sourceRef==="E"+(index.lastAnchor!.turn+1),"TURN_SEQUENCE");
  const previous=index.events.get(expectedPrevious);const before=previous?.time??index.lastAnchor?.time;check(before&&(elapsedLabMs(before,event.time)??-1)>=0,"CLOCK_REGRESSION_OR_UNKNOWN");
@@ -204,7 +211,7 @@ export function planDocumentTurnWrite(sources:DocumentSource[],expectedRevision:
  const chunks:string[]=[];for(let offset=0;offset<line.length;){let end=Math.min(offset+3500,line.length);if(end<line.length&&/[\uD800-\uDBFF]/.test(line[end-1]))end--;chunks.push(line.slice(offset,end));offset=end;}
  return {schema:"LAB_DOCUMENT_WRITE_PLAN_V2",readOnly:true,committed:false,gmOnly:true,notPlayerVisible:true,
   documentId:master.documentId,sourceRef:event.sourceRef,sourceSnapshot:master.revision,connectorRevisionRequiresFreshMasterRead:connectorRevision!==undefined,writeControl:{requiredRevisionId:writeRevision},
-  requests:chunks.map(text=>({insertText:{endOfSegmentLocation:master.tabId?{tabId:master.tabId}:{},text}}))};
+  requests:chunks.map(text=>({insertText:{endOfSegmentLocation:master.tabId?{tabId:master.tabId}:{},text}})),...(views?{projectionPlans:projections,applyOrder:"08_FIRST_THEN_VIEWS",requiresProjectionReadback:true}:{})};
 }
 export function captureDocumentEpisode(source:string,selections:Parameters<typeof captureEpisodeSpans>[1],episode:Episode,knownBy:string[]){
  return validateEpisode({...episode,spans:captureEpisodeSpans(source,selections)},knownBy,knownBy);
@@ -216,4 +223,12 @@ export function lookupDocumentRecord(sources:DocumentSource[],code:string,hash:s
  check(r.text.length<=40000,"RECORD_TOO_LARGE");
  const parts:string[]=[];for(let i=0;i<r.text.length;){let end=Math.min(i+3500,r.text.length);if(end<r.text.length&&/[\uD800-\uDBFF]/.test(r.text[end-1]))end--;parts.push(r.text.slice(i,end));i=end;}
  return {schema:"LAB_DOCUMENT_SOURCE_V2",readOnly:true,committed:false,gmOnly:true,notPlayerVisible:true,code:r.code,sourceRef:r.sourceRef,hash:r.hash,parts,unverifiedOwnership:true};
+}
+
+/** Restore only missing current-state views after a partial multi-document save. */
+export function planDocumentViewRepair(sources:DocumentSource[],expectedRevision:string,expectedPrevious:string,connectorRevisions?:Record<string,string>){
+ const index=indexDocumentSources(sources),master=index.docs.get("08");
+ check(master&&master.revision===expectedRevision&&index.lastAnchor?.sourceRef===expectedPrevious,"STALE_MASTER");
+ const views=inspectViews(index.docs,index.events.values(),index.lastAnchor.turn);check(views,"STATE_VIEWS_NOT_CONFIGURED");
+ return {schema:"LAB_DOCUMENT_VIEW_REPAIR_V1",readOnly:true,committed:false,gmOnly:true,notPlayerVisible:true,sourceRef:expectedPrevious,projectionPlans:projectionPlans(index.docs,views,views.pending,connectorRevisions),pendingCount:views.pending.length,requiresProjectionReadback:true};
 }
