@@ -70,3 +70,19 @@ Deno.test("world rank decision and mechanical ledger reject contradiction",()=>{
  assert.throws(()=>planDocumentTurnWrite(src,src[0].revision,"E102",{...event(103),mechanicalChanges:[{key:"hero.hp",before:100,after:80,sourceRef:"E103"}]}),/MECHANICAL_BEFORE_MISMATCH/);
  assert.throws(()=>planDocumentTurnWrite(src,src[0].revision,"E102",{...event(103),rankUses:[{policyId:"guild.rank",rank:"iron",requiredRank:"gold",allowed:true}]}),/RANK_DECISION/);
 });
+Deno.test("read-only Docs without revision still support recall; only editor CAS revision can plan writes",async()=>{
+ const src=fixture(),sources=src.map(({code,documentId})=>({code,documentId}));
+ const loader=(id:string)=>{const d=src.find(x=>x.documentId===id)!;return Promise.resolve({text:d.text,revisionId:null,tabId:d.tabId});};
+ const envelope=(spec:Record<string,unknown>)=>({expectedSaveId:"LAB-DOCS",jobs:[{id:"doc",operation:"world_review",payload:{rpgLabDocumentV2:{sources,...spec}}}]} as WorldV3BatchRequest);
+ const view=await hydrateDocumentTurns(envelope({mode:"prepare",request:{utterance:"moonflower",npcIds:["NPC-A"]}}),loader);
+ const prepared=view.jobs[0].payload.rpgLabDocumentResolvedV2 as {masterRevision:string;masterRevisionKind:string;actors:{historicalRecall:unknown[]}[]};
+ assert.match(prepared.masterRevision,/^sha256:[a-f0-9]{64}$/);assert.equal(prepared.masterRevisionKind,"content_digest");
+ assert.equal(prepared.actors[0].historicalRecall.length,1);
+ const spec={mode:"plan_write",expectedRevision:prepared.masterRevision,expectedPrevious:"E101",event:event(102)};
+ await assert.rejects(hydrateDocumentTurns(envelope(spec),loader),/CONNECTOR_REVISION_REQUIRED/);
+ const planned=await hydrateDocumentTurns(envelope({...spec,connectorRevision:"editor-cas-revision"}),loader);
+ const plan=planned.jobs[0].payload.rpgLabDocumentResolvedV2 as {writeControl:{requiredRevisionId:string};committed:boolean;connectorRevisionRequiresFreshMasterRead:boolean};
+ assert.equal(plan.writeControl.requiredRevisionId,"editor-cas-revision");assert.equal(plan.committed,false);assert.equal(plan.connectorRevisionRequiresFreshMasterRead,true);
+ src[0].text+="\nnew editor content";
+ await assert.rejects(hydrateDocumentTurns(envelope({...spec,connectorRevision:"editor-cas-revision"}),loader),/STALE_MASTER/);
+});

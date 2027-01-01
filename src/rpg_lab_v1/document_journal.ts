@@ -5,7 +5,7 @@ import {captureEpisodeSpans,episodeExcerpts,episodeIndex,memoryMatch,validateEpi
 import {elapsedLabMs,parseLabClock} from "./game_clock.ts";
 import {evaluateMechanicGraph,type MechanicGraph,type EquippedInstance} from "./mechanic_graph.ts";
 import type {LabVariables} from "./formulas.ts";
-export type DocumentSource={code:string;documentId:string;revision:string;tabId?:string;text:string};
+export type DocumentSource={code:string;documentId:string;revision:string;revisionKind?:"google_revision"|"content_digest";tabId?:string;text:string};
 export type DocRef={code:string;documentId:string};
 export type DocObservation={npcId:string;fact:string;channel:"seen"|"heard"|"experienced"|"report"|"deduction";confidence:"certain"|"likely"|"uncertain"|"doubted"|"disproved";privacy:"public"|"private"|"small_group"};
 export type DocLink={sourceRef:string;npcId:string;relation:"cue"|"promise"|"relationship"|"contrast"|"consequence"|"learning"};
@@ -149,8 +149,8 @@ export function prepareDocumentTurn(sources:DocumentSource[],req:DocPrepareReque
  const rank=req.rankCheck?checkDocumentRank(worlds,req.rankCheck):undefined;
  const mechanical=req.graph?evaluateMechanicGraph(req.graph.definition,req.graph.base,req.graph.equipped,req.graph.tags):undefined;
  return {schema:"LAB_DOCUMENT_TURN_V2",readOnly:true,committed:false,gmOnly:true,notPlayerVisible:true,
-  sourceMode:"GOOGLE_DOCUMENTS_ONLY",masterRevision:master.revision,masterDocumentId:master.documentId,
-  anchor:{...index.lastAnchor,excerpt:index.lastAnchor.excerpt.slice(-2400)},sourceRevisions:sources.map(({code,documentId,revision})=>({code,documentId,revision})),
+  sourceMode:"GOOGLE_DOCUMENTS_ONLY",masterRevision:master.revision,masterRevisionKind:master.revisionKind??"google_revision",masterDocumentId:master.documentId,
+  anchor:{...index.lastAnchor,excerpt:index.lastAnchor.excerpt.slice(-2400)},sourceRevisions:sources.map(({code,documentId,revision,revisionKind})=>({code,documentId,revision,revisionKind:revisionKind??"google_revision"})),
   actors,worldRealities:worlds,recordedMechanicalChanges:[...mechanicalLatest.values()].slice(-48),unresolvedPointerCount:index.missing.length,unresolvedPointers:index.missing.slice(0,12),...(rank?{rank}:{}),...(mechanical?{mechanical}:{}),
   constraints:["Legacy source candidates are GM-only; verify ownership, chronology, and canon before narration.","Only active world realities apply. Preparation does not grant ranks, pay or access.","Core identity and witnessed memory are different layers; no automatic NPC decisions."]};
 }
@@ -163,9 +163,11 @@ export function checkDocumentRank(realities:DocReality[],req:{policyId:string;ra
 }
 /** A validated write plan only; caller applies the CAS append via native Docs.
  * Source revision and prior cursor bind the plan to the shared actual document. */
-export function planDocumentTurnWrite(sources:DocumentSource[],expectedRevision:string,expectedPrevious:string,event:DocEvent){
+export function planDocumentTurnWrite(sources:DocumentSource[],expectedRevision:string,expectedPrevious:string,event:DocEvent,connectorRevision?:string){
  const index=indexDocumentSources(sources),master=index.docs.get("08");
  check(master&&master.revision===expectedRevision&&index.lastAnchor?.sourceRef===expectedPrevious,"STALE_MASTER");
+ const writeRevision=connectorRevision??(master.revisionKind==="content_digest"?undefined:master.revision);
+ check(text(writeRevision,256)&&!writeRevision.startsWith("sha256:"),"CONNECTOR_REVISION_REQUIRED");
  validateDocEvent(event);
  check(!index.events.has(event.sourceRef)&&!Array.from(index.records.values()).some(r=>r.sourceRef===event.sourceRef),"DUPLICATE_EVENT");
  check(event.sourceRef==="E"+(index.lastAnchor!.turn+1),"TURN_SEQUENCE");
@@ -180,7 +182,7 @@ export function planDocumentTurnWrite(sources:DocumentSource[],expectedRevision:
  check(line.length<=16000,"EVENT_SIZE");
  const chunks:string[]=[];for(let offset=0;offset<line.length;){let end=Math.min(offset+3500,line.length);if(end<line.length&&/[\uD800-\uDBFF]/.test(line[end-1]))end--;chunks.push(line.slice(offset,end));offset=end;}
  return {schema:"LAB_DOCUMENT_WRITE_PLAN_V2",readOnly:true,committed:false,gmOnly:true,notPlayerVisible:true,
-  documentId:master.documentId,sourceRef:event.sourceRef,writeControl:{requiredRevisionId:master.revision},
+  documentId:master.documentId,sourceRef:event.sourceRef,sourceSnapshot:master.revision,connectorRevisionRequiresFreshMasterRead:connectorRevision!==undefined,writeControl:{requiredRevisionId:writeRevision},
   requests:chunks.map(text=>({insertText:{endOfSegmentLocation:master.tabId?{tabId:master.tabId}:{},text}}))};
 }
 export function captureDocumentEpisode(source:string,selections:Parameters<typeof captureEpisodeSpans>[1],episode:Episode,knownBy:string[]){
