@@ -2,6 +2,10 @@
 import {prepareDocumentTurn,planDocumentTurnWrite,lookupDocumentRecord,type DocRef,type DocEvent,type DocPrepareRequest,type DocumentSource} from "./document_journal.ts";
 import type {WorldV3BatchRequest} from "../world_sim_v3/runtime_facade.ts";
 export type DocumentLoader=(documentId:string)=>Promise<{text:string;revisionId:string|null;tabId?:string}>;
+async function digest(s:string){
+ const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));
+ return "sha256:"+Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,"0")).join("");
+}
 const obj=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
 export async function hydrateDocumentTurns(req:WorldV3BatchRequest,load:DocumentLoader){
  if(!req||!Array.isArray(req.jobs)||req.jobs.length<1||req.jobs.length>12)throw Error("LAB_DOCUMENT_BATCH");
@@ -22,15 +26,16 @@ export async function hydrateDocumentTurns(req:WorldV3BatchRequest,load:Document
    sources.push(...await Promise.all(refs.slice(i,i+3).map(async s=>{
     if(!cache.has(s.documentId))cache.set(s.documentId,load(s.documentId));
     const d=await cache.get(s.documentId)!;
-    if(!d.revisionId)throw Error("LAB_DOCUMENT_REVISION_MISSING:"+s.code);
-    return {code:s.code,documentId:s.documentId,revision:d.revisionId,text:d.text,...(d.tabId?{tabId:d.tabId}:{})};
+    if(typeof d.text!=="string"||!d.text.trim())throw Error("LAB_DOCUMENT_SOURCE_EMPTY:"+s.code);
+    const revision=d.revisionId??await digest(d.text);
+    return {code:s.code,documentId:s.documentId,revision,revisionKind:d.revisionId?"google_revision" as const:"content_digest" as const,text:d.text,...(d.tabId?{tabId:d.tabId}:{})};
    })));
   }
   let result:unknown;
   if(spec.mode==="prepare")result=prepareDocumentTurn(sources,spec.request as DocPrepareRequest);
   else if(spec.mode==="lookup"&&typeof spec.code==="string"&&typeof spec.hash==="string")result=lookupDocumentRecord(sources,spec.code,spec.hash);
   else if(spec.mode==="plan_write"&&typeof spec.expectedRevision==="string"&&typeof spec.expectedPrevious==="string")
-   result=planDocumentTurnWrite(sources,spec.expectedRevision,spec.expectedPrevious,spec.event as DocEvent);
+   result=planDocumentTurnWrite(sources,spec.expectedRevision,spec.expectedPrevious,spec.event as DocEvent,typeof spec.connectorRevision==="string"?spec.connectorRevision:undefined);
   else throw Error("LAB_DOCUMENT_BRIDGE_MODE");
   // No documents or protected passages are silently truncated. The caller can
   // request fewer actors/memories or split scene preparation into two jobs.

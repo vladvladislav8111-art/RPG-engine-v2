@@ -6,7 +6,7 @@ No campaign migration, background simulation, server-state writes or automatic G
 Use World Simulation V3 `world_review` with exactly one payload key `rpgLabDocumentV2`.
 Include `sources: [{code,documentId},...]` with the existing master 08 and archive 09;
 06 is the NPC core source. Include all referenced source documents to report complete
-pointer coverage. Each source is read once per batch. Do not copy document IDs into
+pointer coverage. Each source is read once per batch. Read-only Google accounts may omit revisionId; the bridge uses an explicit SHA-256 content snapshot in that case, never as a Docs CAS token. Do not copy document IDs into
 repository configuration and do not request broader access than already granted.
 
 Modes:
@@ -20,7 +20,7 @@ Modes:
   GM-only. Never pass an entire source paragraph as a character memory unless
   ownership is verified.
 - `plan_write`: expectedRevision, expectedPrevious, event. Returns a document-native
-  batchUpdate plan using requiredRevisionId; apply via authorized Docs connector,
+  batchUpdate plan using requiredRevisionId; if a master has only a content digest, supply connectorRevision from a fresh editor-authorized read of the same master (compare the cursor and source content); the digest itself cannot authorize writes. Apply via authorized Docs connector,
   read back and verify the sourceRef. A plan is not a saved event. A stale revision
   requires reread and regeneration. Never call server commit for these campaigns.
 
