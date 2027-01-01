@@ -13,9 +13,9 @@ Modes:
 - `prepare`: request = {utterance, npcIds, aliases?, maxPerNpc?, graph?, rankCheck?}.
   Returns latest confirmed cursor, source revisions, core candidate, actor-owned
   structured memories, actor-owned verified historical ranges, latest actor deltas,
-  GM-only legacy candidates, active/preparation world states and optional calculations.
+  GM-only legacy candidates, recent and schedule source candidates, private high-importance identity anchors even without an explicit cue, active/preparation world states and optional calculations.
   Legacy search is lexical, not a proof of witnessed knowledge; exact original remains
-  available via lookup. No autonomous actor choices are made.
+  available via lookup. A STATE card is not current-state proof. No autonomous actor choices are made.
 - `lookup`: code and hash retrieve exact original paragraph, as ordered parts,
   GM-only. Never pass an entire source paragraph as a character memory unless
   ownership is verified.
@@ -52,6 +52,6 @@ Narrator still interprets canonical identity, character growth and current sched
 `mechanic_graph` accepts a versioned graph, base values, equipped instance IDs and
 tags. Derived nodes recalculate dependencies; additive effects precede multipliers,
 uniqueGroup prevents stacking designated effects, tags enable conditional modifiers.
-No arbitrary JavaScript. Missing input and cycles fail closed. Existing rulebook and
+For Docs prepare, graph.sourceCode="04" loads the single source graph paragraph instead of requiring a copied definition; supply base values and equipped instances only. No arbitrary JavaScript. Missing input and cycles fail closed. Existing rulebook and
 procedural biome jobs remain available. Migration of hand-entered historical skill
 values into verified formulas is separate from changing those values.

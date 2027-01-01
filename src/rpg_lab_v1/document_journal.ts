@@ -114,8 +114,9 @@ function validateDocEvent(e:DocEvent){
 }
 const normalize=(s:string)=>s.normalize("NFKC").toLowerCase().replace(/ё/g,"е");
 const words=(s:string)=>[...new Set(normalize(s).match(/[\p{L}\p{N}]+/gu)??[])].filter(x=>x.length>=4);
+const chronological=(tag:string)=>Number(tag.match(/\d{3,5}/)?.[0]??0);
 const legacyScore=(s:string,q:string)=>{const n=normalize(s);return words(q).reduce((a,t)=>a+(n.includes(t)?1:0),0);};
-export type DocPrepareRequest={utterance:string;npcIds:string[];aliases?:Record<string,string[]>;maxPerNpc?:number;graph?:{definition:MechanicGraph;base:LabVariables;equipped?:EquippedInstance[];tags?:string[]};rankCheck?:{policyId:string;rank:string;requiredRank:string}};
+export type DocPrepareRequest={utterance:string;npcIds:string[];aliases?:Record<string,string[]>;maxPerNpc?:number;graph?:{definition?:MechanicGraph;sourceCode?:"04";base:LabVariables;equipped?:EquippedInstance[];tags?:string[]};rankCheck?:{policyId:string;rank:string;requiredRank:string}};
 export function prepareDocumentTurn(sources:DocumentSource[],req:DocPrepareRequest){
  check(req&&typeof req.utterance==="string"&&req.utterance.length<=4000&&ids(req.npcIds,8),"PREPARE");
  const index=indexDocumentSources(sources),master=index.docs.get("08");check(master&&index.lastAnchor,"MASTER_ANCHOR");
@@ -134,25 +135,45 @@ export function prepareDocumentTurn(sources:DocumentSource[],req:DocPrepareReque
   const coreSource=index.docs.get("06")?.text??"";
   const coreLines=coreSource.split(/\r?\n/u);const at=coreLines.findIndex(s=>normalize(s.trim()).startsWith(normalize(npcId)+" |"));
   const coreName=at>=0?coreLines[at].split("|")[1]?.trim():undefined;
-  const search=[npcId,...alias,...(coreName?[coreName]:[])].map(normalize);
-  const legacy=[...index.records.values()].filter(r=>["06","08","09","07","11"].includes(r.code)&&search.some(a=>normalize(r.text).includes(a)))
-   .map(r=>({r,score:legacyScore(r.text,req.utterance)})).sort((a,b)=>b.score-a.score).slice(0,limit).map(({r})=>({code:r.code,sourceRef:r.sourceRef,hash:r.hash,excerpt:r.text.slice(0,1200),truncated:r.text.length>1200,unverifiedOwnership:true}));
+  const search=[npcId,...alias,...(coreName?[coreName,coreName.split(" ")[0]]:[])].map(normalize);
+  const matchActor=(s:string)=>{const n=normalize(s);return search.some(a=>n.includes(a)||(/^[а-я]{4,}[ая]$/u.test(a)&&cueTokens(n).some(t=>t.startsWith(a.slice(0,-1)))));};
+  const named=[...index.records.values()].filter(r=>["06","08","09","07","11"].includes(r.code)&&matchActor(r.text));
+  const candidate=(r:typeof named[number])=>({code:r.code,sourceRef:r.sourceRef,hash:r.hash,excerpt:r.text.slice(0,1200),truncated:r.text.length>1200,unverifiedOwnership:true});
+  const ranked=named.map(r=>({r,score:legacyScore(r.text,req.utterance)}));
+  const legacy=ranked.filter(x=>x.score>0).sort((a,b)=>b.score-a.score||chronological(b.r.sourceRef)-chronological(a.r.sourceRef)).slice(0,limit).map(({r})=>candidate(r));
+  const recent=named.filter(r=>["08","09"].includes(r.code)&&/^E[- ]?\d+$/i.test(r.sourceRef)).sort((a,b)=>chronological(b.sourceRef)-chronological(a.sourceRef)).slice(0,2).map(candidate);
+  const schedule=named.filter(r=>r.code==="07").sort((a,b)=>chronological(b.sourceRef)-chronological(a.sourceRef)).slice(0,2).map(candidate);
   // Exact profile cards are in 06; return a bounded local block, not all cores.
-  let core:string|null=null;
-  if(at>=0){const block=[];for(let i=at;i<Math.min(at+12,coreLines.length);i++){if(i>at&&/^\s*(?:STATE )?NPC-[A-Za-z0-9_-]+\s*\|/u.test(coreLines[i])&&!normalize(coreLines[i]).startsWith("state "+normalize(npcId)+" |"))break;block.push(coreLines[i]);}core=block.join("\n").slice(0,2400);}
+  const core=at>=0?coreLines[at].trim().slice(0,2400):null;
+  // A legacy STATE card may be hundreds of turns old. Never label it current.
+  const legacyStateCandidate=coreLines.filter(s=>normalize(s.trim()).startsWith("state "+normalize(npcId)+" |")).map(s=>({text:s.trim().slice(0,1000),turn:Number(s.match(/\bT(\d+)/)?.[1]??0)})).sort((a,b)=>b.turn-a.turn).slice(0,1).map(s=>({...s,notCurrentProof:true}));
   const historicalRecall=[...index.recalls.values()].filter(r=>r.npcId===npcId).map(r=>({r,score:memoryMatch({sourceRef:r.sourceRef,summary:r.excerpt,knownBy:[npcId],episodeIndex:{categories:r.categories,importance:r.importance,tokens:[...new Set(r.cues.flatMap(cueTokens))],aliases:r.cues}},req.utterance)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.r.importance-a.r.importance).slice(0,limit).map(({r})=>({...r,historicalRecord:true,notVerbatimDialogueUnlessQuoted:true}));
-  return {npcId,coreCandidate:core,memories,historicalRecall,actorDevelopment:[...profiles.values()].slice(-24),legacyCandidates:legacy};
+  const selectedHistorical=new Set(historicalRecall.map(r=>r.code+"|"+r.hash+"|"+r.start));
+  const identityAnchors=[...index.recalls.values()].filter(r=>r.npcId===npcId&&!selectedHistorical.has(r.code+"|"+r.hash+"|"+r.start)).sort((a,b)=>b.importance-a.importance||chronological(b.sourceRef)-chronological(a.sourceRef)).slice(0,2).map(r=>({...r,historicalRecord:true,notVerbatimDialogueUnlessQuoted:true}));
+  return {npcId,coreCandidate:core,legacyStateCandidate,memories,historicalRecall,identityAnchors,recentGmCandidates:recent,scheduleGmCandidates:schedule,actorDevelopment:[...profiles.values()].slice(-24),legacyCandidates:legacy};
  });
  const worlds=[...index.realities.values()];
  const mechanicalLatest=new Map<string,DocMechanicalChange>();
  for(const e of index.events.values())for(const change of e.mechanicalChanges??[])mechanicalLatest.set(change.key,change);
  const rank=req.rankCheck?checkDocumentRank(worlds,req.rankCheck):undefined;
- const mechanical=req.graph?evaluateMechanicGraph(req.graph.definition,req.graph.base,req.graph.equipped,req.graph.tags):undefined;
+ let mechanical:ReturnType<typeof evaluateMechanicGraph>|undefined;
+ if(req.graph){
+  let definition=req.graph.definition;
+  if(req.graph.sourceCode!==undefined){
+   check(req.graph.sourceCode==="04"&&!definition,"GRAPH_SOURCE_CONFLICT");
+   const marker="RPG_MECHANIC_GRAPH_V1 | ";
+   const rows=(index.docs.get("04")?.text??"").split(/\r?\n/u).map(s=>s.trim()).filter(s=>s.startsWith(marker));
+   check(rows.length===1,"GRAPH_SOURCE_NOT_UNIQUE");
+   definition=JSON.parse(rows[0].slice(marker.length)) as MechanicGraph;
+  }
+  check(definition,"GRAPH_DEFINITION_MISSING");
+  mechanical=evaluateMechanicGraph(definition,req.graph.base,req.graph.equipped,req.graph.tags);
+ }
  return {schema:"LAB_DOCUMENT_TURN_V2",readOnly:true,committed:false,gmOnly:true,notPlayerVisible:true,
   sourceMode:"GOOGLE_DOCUMENTS_ONLY",masterRevision:master.revision,masterRevisionKind:master.revisionKind??"google_revision",masterDocumentId:master.documentId,
   anchor:{...index.lastAnchor,excerpt:index.lastAnchor.excerpt.slice(-2400)},sourceRevisions:sources.map(({code,documentId,revision,revisionKind})=>({code,documentId,revision,revisionKind:revisionKind??"google_revision"})),
   actors,worldRealities:worlds,recordedMechanicalChanges:[...mechanicalLatest.values()].slice(-48),unresolvedPointerCount:index.missing.length,unresolvedPointers:index.missing.slice(0,12),...(rank?{rank}:{}),...(mechanical?{mechanical}:{}),
-  constraints:["Legacy source candidates are GM-only; verify ownership, chronology, and canon before narration.","Only active world realities apply. Preparation does not grant ranks, pay or access.","Core identity and witnessed memory are different layers; no automatic NPC decisions."]};
+  constraints:["Legacy source candidates are GM-only; verify ownership, chronology, and canon before narration.","Only active world realities apply. Preparation does not grant ranks, pay or access.","Core identity is not current state. Legacy state, recent and calendar candidates are GM-only historical evidence; do not make stale plans current without checking their source. Identity anchors remain in scene context even without a cue. No automatic NPC decisions."]};
 }
 export function checkDocumentRank(realities:DocReality[],req:{policyId:string;rank:string;requiredRank:string}){
  const r=realities.find(x=>x.id===req.policyId);
