@@ -1,3 +1,4 @@
+import {evaluateMechanicGraph,type MechanicGraph,type EquippedInstance} from "./mechanic_graph.ts";
 import {captureEpisodeSpans,validateEpisode,type Episode} from "./episode.ts";
 import {validateSomniaConfig,type SomniaConfig} from "./somnia_state.ts";
 import {runRule,validateRulebook,type Rulebook} from "./rulebook.ts";
@@ -352,6 +353,7 @@ export function evaluateLabJob(pack:LabPack,job:LabJob):unknown{
    }
    throw Error("LAB_LINOS_TASK_UNKNOWN");
   }
+  case "mechanic_graph":return evaluateMechanicGraph(a.graph as MechanicGraph,params(a.base),a.equipped as EquippedInstance[]|undefined,a.tags as string[]|undefined);
   case "episode_capture":{
    const e=a.episode as Episode;
    if(!e||e.spans!==undefined)throw Error("LAB_EPISODE_CAPTURE_META");

@@ -101,6 +101,13 @@ function execute(job:WorldV3Job):SimOutcome<unknown>{
    return pass({...view,committed:false,legacySaveTouched:false,
      note:'Metadata consistency checks only; GM must assess natural-language canon and untagged factual claims'});
   }
+  if(p.rpgLabDocumentResolvedV2!==undefined){
+   const view=p.rpgLabDocumentResolvedV2;
+   if(Object.keys(p).length!==1||!rec(view)||!["LAB_DOCUMENT_TURN_V2","LAB_DOCUMENT_WRITE_PLAN_V2","LAB_DOCUMENT_SOURCE_V2"].includes(String(view.schema))||
+     view.readOnly!==true||view.committed!==false||view.gmOnly!==true||view.notPlayerVisible!==true)
+    return deny("LAB_DOCUMENT_BAD_ENVELOPE","Expected hydrated read-only document plan");
+   return pass({...view,committed:false,legacySaveTouched:false});
+  }
   if(p.rpgLabSceneResolvedV1!==undefined){
    const view=p.rpgLabSceneResolvedV1;
    if(Object.keys(p).length!==1||!rec(view)||
