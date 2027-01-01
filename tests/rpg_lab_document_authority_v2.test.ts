@@ -86,3 +86,17 @@ Deno.test("read-only Docs without revision still support recall; only editor CAS
  src[0].text+="\nnew editor content";
  await assert.rejects(hydrateDocumentTurns(envelope({...spec,connectorRevision:"editor-cas-revision"}),loader),/STALE_MASTER/);
 });
+Deno.test("scene retains personal identity anchors without a cue and flags stale state; graph loads from skill document",()=>{
+ const src=fixture();
+ src[2].text="NPC-A | Alice | Curious\nSTATE NPC-A | T1: obsolete\nNPC-B | Bob | Serious\n";
+ src.push({code:"04",documentId:"skill_document_fixture_0001",revision:"r4",text:"RPG_MECHANIC_GRAPH_V1 | "+JSON.stringify(graph)});
+ src.push({code:"07",documentId:"calendar_document_fixture_001",revision:"r5",text:"E101 | NPC-A scheduled an appointment tomorrow."});
+ const view=prepareDocumentTurn(src,{utterance:"unrelated",npcIds:["NPC-A","NPC-B"],graph:{sourceCode:"04",base:{int:10,level:2}}});
+ assert.equal(view.actors[0].historicalRecall.length,0);
+ assert.equal(view.actors[0].identityAnchors.length,1);
+ assert.equal(view.actors[1].identityAnchors.length,0);
+ assert.equal(view.actors[0].coreCandidate,"NPC-A | Alice | Curious");
+ assert.equal(view.actors[0].legacyStateCandidate[0].notCurrentProof,true);
+ assert.equal(view.actors[0].scheduleGmCandidates[0].sourceRef,"E101");
+ assert.equal(view.mechanical?.values.power,100);
+});
