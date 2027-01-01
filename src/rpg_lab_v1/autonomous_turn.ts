@@ -119,7 +119,7 @@ export function planAutonomousTurn(pack:LabPack,session:LabSession,event:LabTurn
    (profile?profileProjectRule(due.projectId,prior.stage,prior.status):undefined);
   // No unsupported work is manufactured: a profile-managed campaign can
   // record a genuine blocker and schedule review rather than stop its clock.
-  const fallback=profile&&!rule?{projectId:due.projectId,fromStage:prior.stage,toStage:prior.stage,
+  const fallback=profile&&!rule&&!pack.requireAutonomyResolution?{projectId:due.projectId,fromStage:prior.stage,toStage:prior.stage,
    status:"blocked" as const,action:"Review blocked work",outcome:"No authorized procedure or independent proof of completion; work remains blocked.",
    nextReviewMinutes:1440,blockerReason:"No configured procedure or independently verified result."}:undefined;
   const work=rule??fallback;

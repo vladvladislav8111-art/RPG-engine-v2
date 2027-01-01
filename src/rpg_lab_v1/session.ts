@@ -1,3 +1,4 @@
+import {validateEpisodeIndex,type EpisodeIndex} from "./episode.ts";
 import {validateSomniaState,effectiveSomniaPack,type SomniaState} from "./somnia_state.ts";
 /** Explicit, isolated per-campaign snapshot with source-tagged NPC memory.
  * No inferred NPC feelings; manual edits are user-provided state, not canonical proof.
@@ -21,7 +22,7 @@ import {validateLabNpcMood,validateLabWorldProject,validateLabNpcDecision,
  type LabNpcMood,type LabWorldProject,type LabNpcDecision} from "./living_world.ts";
 export type LabMemory={sourceRef:string;summary:string;learnedAt:string;knownBy:string[];
   eventTime?:string;locationId?:string;channel?:string;sourceActor?:string;relayedSourceRef?:string;originSourceRef?:string;
-  confidence?:string;salience?:string;privacy?:string;perceivedFact?:string;
+  confidence?:string;salience?:string;privacy?:string;perceivedFact?:string;episodeIndex?:EpisodeIndex;
  };
 /** Permanent player-identity cues, NOT automatic awareness in every NPC.
  * Obvious means potentially perceptible in a scene, not automatically seen.
@@ -223,6 +224,7 @@ export function validateLabSession(s:LabSession,pack:LabPack):LabSession{
   if(state.relationships!==undefined&&(!map(state.relationships,80)||Object.values(state.relationships).some(v=>!txt(v,250))))
    throw Error("LAB_SESSION_NPC_RELATION_INVALID");
   for(const mem of state.memories){
+   if(mem.episodeIndex!==undefined)validateEpisodeIndex(mem.episodeIndex);
    if(!id(mem.sourceRef)||!txt(mem.summary,600)||!txt(mem.learnedAt,100)||!list(mem.knownBy,128))
     throw Error("LAB_SESSION_MEMORY_INVALID");
    for(const field of ["eventTime","sourceActor","confidence","salience","privacy","channel"] as const)

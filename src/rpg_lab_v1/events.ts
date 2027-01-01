@@ -1,3 +1,4 @@
+import {validateEpisode,episodeIndex,type Episode} from "./episode.ts";
 import {resolveSomniaPlan,type SomniaOperation} from "./somnia_turn.ts";
 import {effectiveSomniaPack} from "./somnia_state.ts";
 import {configuredProfileReport,PROFILE_REPORT_DELAY} from "./profile_policy.ts";
@@ -94,7 +95,7 @@ export type LabConfirmedEvent={
  sourceRef:string;time:string;summary:string;kind:string;locationId?:string;
  /** Reuse this across machine events of ONE visible GM reply. */
  gmPostRef?:string;
- knownBy:string[];observations?:LabNpcObservation[];
+ knownBy:string[];observations?:LabNpcObservation[];episode?:Episode;
  features?:NpcFeatureObservation[];linos?:LabLinosTurn;
  playerSystem?:OrarioPlayerAction;
  heroProfile?:OrarioHeroProfile;
@@ -140,6 +141,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
  if(!record(event)||event.gmConfirmed!==true||!good(event.sourceRef)||!good(event.kind)||
     !phrase(event.time,100)||!phrase(event.summary,600)||!bounded(event.knownBy,60))
   throw Error("LAB_EVENT_CONFIRMATION_REQUIRED");
+ if(pack.requireEpisodeForPlayerTurns&&event.kind==="player_turn"&&event.episode===undefined)throw Error("LAB_EPISODE_REQUIRED");
  if(event.gmPostRef!==undefined&&!good(event.gmPostRef))
   throw Error("LAB_GM_POST_REF_INVALID");
  if(session.mythicNarrative&&event.kind==="player_turn"&&event.gmPostRef===undefined)
@@ -203,6 +205,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
  }
  const observations=event.observations??[];
  if(!Array.isArray(observations)||observations.length>32)throw Error("LAB_EVENT_OBSERVATIONS_INVALID");
+ if(event.episode!==undefined)validateEpisode(event.episode,event.knownBy,observations.filter(o=>["seen","heard","experienced"].includes(o.channel)).map(o=>o.npcId));
  if(new Set(observations.map(x=>x.npcId)).size!==observations.length)
   throw Error("LAB_EVENT_DUPLICATE_NPC_OBSERVATION");
  const next=structuredClone(session);
@@ -388,6 +391,7 @@ export function applyConfirmedLabEvent(session:LabSession,pack:LabPack,event:Lab
    eventTime:event.time,knownBy:[observation.npcId],
    channel:observation.channel,confidence:observation.confidence,
    salience:observation.salience,privacy:observation.privacy,
+   ...(direct&&event.episode?{episodeIndex:episodeIndex(event.episode,observation.npcId)}:{}),
    ...(observation.sourceActor?{sourceActor:observation.sourceActor}:{}),
    ...(observation.relayedSourceRef?{relayedSourceRef:observation.relayedSourceRef}:{}),
    ...(observation.relayedSourceRef?{originSourceRef:sourceMemory?.originSourceRef??sourceMemory?.relayedSourceRef??observation.relayedSourceRef}:{}),
